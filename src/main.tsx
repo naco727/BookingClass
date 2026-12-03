@@ -563,7 +563,22 @@ const toMinutes = (value: string) => { const [hour, minute] = value.split(':').m
 const fromMinutes = (value: number) => `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`
 const withinTime = (time: string, start: string, end: string) => toMinutes(time) >= toMinutes(start) && toMinutes(time) <= toMinutes(end)
 const isValidBookingRange = (start: string, end: string, segment: { start: string; end: string }) => toMinutes(start) >= toMinutes(segment.start) && toMinutes(end) <= toMinutes(segment.end) && toMinutes(start) < toMinutes(end)
-const freeSegmentsForSlot = (slot: AvailabilitySlot) => { const occupied = slot.bookings.filter((booking) => booking.status === 'confirmed').sort((a, b) => toMinutes(a.start) - toMinutes(b.start)); const segments: Array<{ start: string; end: string }> = []; let cursor = toMinutes(slot.start); for (const booking of occupied) { if (toMinutes(booking.start) > cursor) segments.push({ start: fromMinutes(cursor), end: booking.start }); cursor = Math.max(cursor, toMinutes(booking.end)) } if (cursor < toMinutes(slot.end)) segments.push({ start: fromMinutes(cursor), end: slot.end }); return segments.filter((segment) => toMinutes(segment.end) - toMinutes(segment.start) > 30) }
+function freeSegmentsForSlot(slot: AvailabilitySlot, excludedBookingId?: string): TimeRange[] {
+  const occupied = slot.bookings.filter((booking) => booking.id !== excludedBookingId && booking.status === 'confirmed')
+    .sort((a, b) => toMinutes(a.start) - toMinutes(b.start))
+  const segments: TimeRange[] = []
+  const slotEnd = toMinutes(slot.end)
+  let cursor = toMinutes(slot.start)
+
+  for (const booking of occupied) {
+    const gapEnd = Math.min(toMinutes(booking.start), slotEnd)
+    if (gapEnd > cursor) segments.push({ start: fromMinutes(cursor), end: fromMinutes(gapEnd) })
+    cursor = Math.max(cursor, toMinutes(booking.end))
+    if (cursor >= slotEnd) break
+  }
+  if (cursor < slotEnd) segments.push({ start: fromMinutes(cursor), end: slot.end })
+  return segments
+}
 
 function TeacherPage({ openAdmin, notify }: { openAdmin: boolean; notify: (message: string) => void }) {
   const [session, setSession] = useState<TeacherConsoleSession | null>(null)
@@ -1014,14 +1029,90 @@ function BookingActionModalLegacy({ booking, slot, teacherId, close, cancel, rel
 }
 
 function BookingActionModal({ booking, slot, teacherId, close, cancel, reload, notify }: { booking: Booking; slot: AvailabilitySlot; teacherId: string; close: () => void; cancel: (booking: Booking) => Promise<void>; reload: () => Promise<void>; notify: (message: string) => void }) {
-  const segments = (() => { const occupied = slot.bookings.filter((item) => item.id !== booking.id).sort((a, b) => toMinutes(a.start) - toMinutes(b.start)); const result: Array<{ start: string; end: string }> = []; let cursor = toMinutes(slot.start); for (const item of occupied) { if (toMinutes(item.start) > cursor) result.push({ start: fromMinutes(cursor), end: item.start }); cursor = Math.max(cursor, toMinutes(item.end)) } if (cursor < toMinutes(slot.end)) result.push({ start: fromMinutes(cursor), end: slot.end }); return [{ start: booking.start, end: booking.end }, ...(result.length ? result : [{ start: slot.start, end: slot.end }]).filter((item) => item.start !== booking.start || item.end !== booking.end)] })()
-  const [start, setStart] = useState(booking.start)
-  const [end, setEnd] = useState(booking.end)
+  const gaps = freeSegmentsForSlot(slot, booking.id).map((gap) => ({
+    ...gap,
+    times: [...new Set([gap.start, gap.end, booking.start, booking.end, ...timeOptions]
+      .filter((time) => withinTime(time, gap.start, gap.end)))].sort(),
+  }))
+  const originalTime = { start: booking.start, end: booking.end }
+  const originalFits = gaps.some((gap) => isValidBookingRange(booking.start, booking.end, gap))
+
+  const suggestedEnd = (start: string, ends: string[], duration: number) =>
+    ends.filter((time) => toMinutes(time) <= toMinutes(start) + duration).at(-1) ?? ends[0]
+
+  const [range, setRange] = useState<TimeRange>(() => {
+    const firstGap = gaps[0]
+    if (originalFits || !firstGap) return originalTime
+    const duration = toMinutes(booking.end) - toMinutes(booking.start)
+    return { start: firstGap.start, end: suggestedEnd(firstGap.start, firstGap.times.slice(1), duration) }
+  })
   const [saving, setSaving] = useState(false)
-  const available = Array.from(new Set(segments.flatMap((item) => timeOptions.filter((time) => withinTime(time, item.start, item.end))))).sort()
-  const valid = segments.some((item) => isValidBookingRange(start, end, item))
-  const save = async () => { if (!valid) { notify('時間必須落在沒有其他預約的空檔內'); return } setSaving(true); try { await updateBooking(booking.id, start, end, teacherId); await reload(); close(); notify('學生上課時間已修改') } catch (error) { notify(error instanceof Error ? error.message : '修改預約失敗') } finally { setSaving(false) } }
-  return <div className="modal-backdrop"><div className="modal booking-action-modal"><button type="button" className="modal-close" onClick={close}><X /></button><div className="eyebrow">BOOKING DETAILS</div><h2>{booking.studentName}</h2><div className="student-review-grid"><span><b>年級</b>{booking.studentGrade || '—'}</span><span><b>學校</b>{booking.studentSchool || '—'}</span><span><b>聯絡方式</b>{displayContact({ phone: booking.studentPhone ?? null, contactMethod: booking.studentContactMethod, contactName: booking.studentContactName })}</span><span><b>地區</b>{booking.region}</span><span className="student-review-wide"><b>上課地址</b>{booking.studentLocation || '—'}</span><span className="student-review-wide"><b>加強項目</b>{booking.studentFocus || '—'}</span></div><div className="booking-time-editor"><b>修改學生上課時間</b><div className="form-grid two"><Field label="開始"><TimePicker value={start} options={available.filter((time) => toMinutes(time) < toMinutes(end))} onChange={setStart} /></Field><Field label="結束"><TimePicker value={end} options={available.filter((time) => toMinutes(time) > toMinutes(start))} onChange={setEnd} /></Field></div>{!valid && <small className="field-error">開始與結束時間必須落在同一段空檔內</small>}</div><div className="modal-actions"><button type="button" className="text-button danger delete-action" onClick={() => void cancel(booking)}><Trash2 size={15} /> 刪除預約</button><button type="button" className="button quiet" onClick={close}>關閉</button><button type="button" className="button primary" disabled={saving || !valid} onClick={() => void save}>{saving ? '儲存中…' : '儲存時間修改'}</button></div></div></div>
+  const [saveError, setSaveError] = useState('')
+  const selectedGap = gaps.find((gap) => toMinutes(range.start) >= toMinutes(gap.start) && toMinutes(range.start) < toMinutes(gap.end))
+  const starts = gaps.flatMap((gap) => gap.times.slice(0, -1))
+  const ends = selectedGap?.times.filter((time) => toMinutes(time) > toMinutes(range.start)) ?? []
+  const valid = selectedGap && isValidBookingRange(range.start, range.end, selectedGap)
+
+  const changeStart = (start: string) => {
+    const gap = gaps.find((item) => toMinutes(start) >= toMinutes(item.start) && toMinutes(start) < toMinutes(item.end))
+    if (!gap) return
+    const availableEnds = gap.times.filter((time) => toMinutes(time) > toMinutes(start))
+    const duration = toMinutes(range.end) - toMinutes(range.start)
+    const end = availableEnds.includes(range.end) ? range.end : suggestedEnd(start, availableEnds, duration)
+    setRange({ start, end })
+    setSaveError('')
+  }
+
+  const save = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!valid || saving) return
+    setSaving(true)
+    setSaveError('')
+    try {
+      await updateBooking(booking.id, range.start, range.end, teacherId)
+      await reload()
+      close()
+      notify('學生上課時間已修改')
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : '目前無法儲存時間，請稍後再試。')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <div className="modal-backdrop">
+    <div className="modal booking-action-modal" role="dialog" aria-modal="true" aria-labelledby="booking-action-title">
+      <button type="button" className="modal-close" onClick={close} aria-label="關閉預約資料" disabled={saving}><X /></button>
+      <h2 id="booking-action-title">{booking.studentName}</h2>
+      <div className="student-review-grid">
+        <span><b>年級</b>{booking.studentGrade || '—'}</span>
+        <span><b>學校</b>{booking.studentSchool || '—'}</span>
+        <span><b>聯絡方式</b>{displayContact({ phone: booking.studentPhone ?? null, contactMethod: booking.studentContactMethod, contactName: booking.studentContactName })}</span>
+        <span><b>地區</b>{booking.region}</span>
+        <span className="student-review-wide"><b>上課地址</b>{booking.studentLocation || '—'}</span>
+        <span className="student-review-wide"><b>加強項目</b>{booking.studentFocus || '—'}</span>
+      </div>
+      <form onSubmit={(event) => void save(event)}>
+        <div className="booking-time-editor">
+          <b>修改學生上課時間</b>
+          {gaps.length > 0 && <>
+            <small className="field-hint">{originalFits ? '先選開始時間，再調整同一空檔的結束時間。' : '原上課時間超出目前可用範圍，請確認新的上課時間。'}</small>
+            <div className="form-grid two">
+              <Field label="開始"><TimePicker value={range.start} options={starts} onChange={changeStart} disabled={saving} /></Field>
+              <Field label="結束"><TimePicker value={range.end} options={ends} onChange={(end) => { setRange({ ...range, end }); setSaveError('') }} disabled={saving} /></Field>
+            </div>
+          </>}
+          {!gaps.length && <small className="field-error">這個固定時段目前沒有可用的時間。</small>}
+          {saveError && <small className="field-error" role="alert">{saveError}</small>}
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="text-button danger delete-action" onClick={() => void cancel(booking)} disabled={saving}><Trash2 size={15} /> 刪除預約</button>
+          <button type="button" className="button quiet" onClick={close} disabled={saving}>關閉</button>
+          <button type="submit" className="button primary" disabled={saving || !valid}>{saving ? '儲存中…' : '儲存時間修改'}</button>
+        </div>
+      </form>
+    </div>
+  </div>
 }
 
 const timetableStudentHues = [0, 28, 213, 151, 271, 333, 180, 52, 245, 103, 302]
@@ -1109,7 +1200,7 @@ function WeeklyTimetableV2({ slots, students, onGapDoubleTap, onSlotClick, onBoo
           {hours.map((hour) => <div className="hour-cell" key={hour} />)}
           {daySlots.flatMap((slot) => [
             ...slot.bookings.map((booking) => bookingEvent(booking, slot)),
-            ...freeSegmentsForSlot(slot).map((gap) => {
+            ...freeSegmentsForSlot(slot).filter((gap) => toMinutes(gap.end) - toMinutes(gap.start) > 30).map((gap) => {
               const key = `${slot.id}-${gap.start}-${gap.end}`
               const region = slot.presetRegion ?? slot.dynamicRegion
               return <div className="timetable-open timetable-clickable"

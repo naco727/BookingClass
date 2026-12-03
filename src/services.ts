@@ -346,7 +346,15 @@ export async function cancelBooking(bookingId: string, teacherId: string): Promi
 export async function updateBooking(bookingId: string, start: string, end: string, teacherId: string): Promise<Booking> {
   if (supabase) {
     const { data, error } = await supabase.rpc('update_booking_time_atomic', { p_booking_id: bookingId, p_teacher_id: teacherId, p_start: start, p_end: end })
-    if (error) throw error
+    if (error) {
+      const messages: Record<string, string> = {
+        booking_conflict: '這段時間已有其他預約，請重新整理課表後再選擇。',
+        invalid_booking_time: '這段時間已超出固定時段，請重新整理課表後再選擇。',
+        booking_not_found: '這筆預約已不存在，請重新整理課表。',
+        teacher_only: '登入已失效，請重新登入後再試。',
+      }
+      throw new Error(messages[error.message] ?? '目前無法儲存時間，請稍後再試。', { cause: error })
+    }
     return normalizeBooking(data)
   }
   const booking = db.bookings.find((item) => item.id === bookingId && item.teacherId === teacherId && item.status === 'confirmed')

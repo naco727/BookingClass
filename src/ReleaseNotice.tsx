@@ -4,9 +4,8 @@ import { Check } from 'lucide-react'
 import { version } from '../package.json'
 
 const releaseNotes = [
-  '選課結束後，快速點兩下斜線空堂即可排入正式學生。點一下區塊可開啟編輯。',
-  '修正原始時段中間已被預約時，無法在後半段空堂加課的問題。',
-  '新版發布後，第一次進入教師後台會顯示版本和更新內容。',
+  '修正教師從課表修改學生預約時，選擇另一段空堂後無法儲存的問題。',
+  '選擇新的開始時間後，結束時間會調整到同一段空堂，避免與其他學生的課重疊。',
 ]
 
 export function ReleaseNotice({ userId }: { userId: string }) {
