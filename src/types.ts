@@ -50,7 +50,8 @@ export type Booking = {
   slotId: string
   studentId: string
   studentName: string
-  region: Region
+  region: Region | null
+  locksRegion?: boolean
   start: string
   end: string
   createdAt: string

@@ -4,8 +4,8 @@ import { Check } from 'lucide-react'
 import { version } from '../package.json'
 
 const releaseNotes = [
-  '修正教師從課表修改學生預約時，選擇另一段空堂後無法儲存的問題。',
-  '選擇新的開始時間後，結束時間會調整到同一段空堂，避免與其他學生的課重疊。',
+  '老師手動排課時，可選所有正式學生，包含尚未標記地區的學生。',
+  '地區限制適用於家長自行選課。老師手動排入的課仍會占用該段時間。',
 ]
 
 export function ReleaseNotice({ userId }: { userId: string }) {

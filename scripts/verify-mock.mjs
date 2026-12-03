@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { approveRegistration, bookSelections, getParentAvailability, getPublicTeacher, getSettings, lookupStudents, saveSettings, submitRegistration, teacherAddStudent, teacherBookExistingStudent, updateBooking, updateStudent } from '../src/services.ts'
+import { approveRegistration, bookSelections, getParentAvailability, getPublicTeacher, getSettings, getTeacherAvailability, lookupStudents, saveSettings, submitRegistration, teacherAddStudent, teacherBookExistingStudent, updateBooking, updateStudent } from '../src/services.ts'
 
 const teacherA = await getPublicTeacher('lin')
 const teacherB = await getPublicTeacher('chen')
@@ -58,10 +58,19 @@ assert.deepEqual(await lookupStudents('陳昀安', 'teacher-b', '333'), { studen
 const middle = await bookSelections('stu-001', [{ slotId: 'slot-004', start: '15:00', end: '16:00' }], 'teacher-a')
 assert.equal(middle.bookings.length, 1, '家長可以選原始時段中間的課')
 await saveSettings({ ...settings, bookingClose: new Date(Date.now() - 1000).toISOString() }, 'teacher-a')
-const teacherAdded = await teacherBookExistingStudent('stu-003', 'slot-001', '12:00', '13:00', 'teacher-a')
-assert.equal(teacherAdded.studentId, 'stu-003', '搶課結束後老師只能替正式學生新增預約')
+const teacherAdded = await teacherBookExistingStudent('stu-002', 'slot-001', '12:00', '13:00', 'teacher-a')
+assert.equal(teacherAdded.studentId, 'stu-002', '老師可將北投學生排入家長限天母的原始時段')
+assert.equal((await getTeacherAvailability('teacher-a')).find((slot) => slot.id === 'slot-001')?.effectiveRegion, '天母')
 await assert.rejects(teacherBookExistingStudent('stu-003', 'slot-004', '15:45', '16:30', 'teacher-a'), /目前不可預約/, '後段預約不可與中間課堂重疊')
-const trailingBooking = await teacherBookExistingStudent('stu-003', 'slot-004', '16:00', '17:00', 'teacher-a')
-assert.equal(trailingBooking.start, '16:00', '中間已預約時，老師仍可在同一時段的後段空堂加課')
+const untaggedId = await teacherAddStudent({ ...profile, name: '未標記地區學生', phone: '0900000000', contactMethod: 'phone', contactName: null, region: null }, 'teacher-a')
+const trailingBooking = await teacherBookExistingStudent(untaggedId, 'slot-004', '16:00', '17:00', 'teacher-a')
+assert.equal(trailingBooking.start, '16:00', '未標記地區的正式學生也能排入預先限區的空堂')
+assert.equal(trailingBooking.region, null)
+
+await teacherBookExistingStudent('stu-002', 'slot-005', '19:00', '20:00', 'teacher-a')
+await saveSettings({ bookingClose: new Date(Date.now() + 86400000).toISOString() }, 'teacher-a')
+const openToTianmu = (await getParentAvailability('stu-001', 'teacher-a')).find((slot) => slot.id === 'slot-005')
+assert.deepEqual(openToTianmu?.segments, [{ start: '20:00', end: '21:00' }])
+assert.equal(openToTianmu?.effectiveRegion, null, '老師手動排課占用時間，但不決定家長限區')
 
 console.log('Mock verification passed: privacy, regional locking, gap calculation, and race behavior.')

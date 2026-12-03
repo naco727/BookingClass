@@ -42,13 +42,12 @@ const within = (value: string, start: string, end: string) => toMinutes(value) >
 
 function attachBookings(slot: AvailabilitySlot): AvailabilitySlot {
   const bookings = db.bookings.filter((b) => b.slotId === slot.id && b.status === 'confirmed').map((booking) => { const student = db.students.find((item) => item.id === booking.studentId); return { ...booking, studentGrade: student?.grade, studentSchool: student?.school, studentFocus: student?.focus, studentLocation: student?.location, studentPhone: student?.phone, studentContactMethod: student?.contactMethod, studentContactName: student?.contactName } })
-  return { ...slot, dynamicRegion: slot.presetRegion ? null : bookings[0]?.region ?? slot.dynamicRegion ?? null, bookings }
+  return { ...slot, dynamicRegion: slot.presetRegion ? null : bookings.find((booking) => booking.locksRegion !== false)?.region ?? null, bookings }
 }
 
 function availableSegments(slot: AvailabilitySlot, studentRegion?: Region): PublicAvailability | null {
   const hydrated = attachBookings(slot)
-  const firstRegion = hydrated.bookings[0]?.region ?? null
-  const effectiveRegion = hydrated.presetRegion ?? firstRegion
+  const effectiveRegion = hydrated.presetRegion ?? hydrated.dynamicRegion
   if (!hydrated.open || (effectiveRegion && studentRegion && effectiveRegion !== studentRegion)) return null
   const occupied = hydrated.bookings.map((booking) => ({ start: toMinutes(booking.start), end: toMinutes(booking.end) })).sort((a, b) => a.start - b.start)
   const segments: Array<{ start: string; end: string }> = []
@@ -72,8 +71,8 @@ const normalizeContact = (row: any) => ({
 })
 const normalizeRegistration = (row: any): Registration => ({ ...row, ...normalizeContact(row), teacherId: row.teacherId ?? row.teacher_id, createdAt: row.createdAt ?? row.created_at })
 const normalizeStudent = (row: any): Student => ({ ...row, ...normalizeContact(row), teacherId: row.teacherId ?? row.teacher_id, createdAt: row.createdAt ?? row.created_at, registrationId: row.registrationId ?? row.registration_id, tags: row.tags ?? [] })
-const normalizeBooking = (row: any): Booking => ({ ...row, teacherId: row.teacherId ?? row.teacher_id, slotId: row.slotId ?? row.slot_id, studentId: row.studentId ?? row.student_id, start: row.start ?? row.start_time?.slice(0, 5), end: row.end ?? row.end_time?.slice(0, 5), studentName: row.studentName ?? row.students?.name ?? '', studentGrade: row.studentGrade ?? row.students?.grade, studentSchool: row.studentSchool ?? row.students?.school, studentFocus: row.studentFocus ?? row.students?.focus, studentLocation: row.studentLocation ?? row.students?.location, studentPhone: row.studentPhone ?? row.students?.phone, studentContactMethod: row.studentContactMethod ?? row.students?.contact_method, studentContactName: row.studentContactName ?? row.students?.contact_name })
-const normalizeSlot = (row: any): AvailabilitySlot => ({ ...row, teacherId: row.teacherId ?? row.teacher_id, weekday: row.weekday ?? row.day_of_week, start: row.start ?? row.start_time?.slice(0, 5), end: row.end ?? row.end_time?.slice(0, 5), presetRegion: row.presetRegion ?? row.preset_region ?? null, dynamicRegion: row.dynamicRegion ?? row.bookings?.find((item: any) => item.status === 'confirmed')?.region ?? null, bookings: (row.bookings ?? []).filter((item: any) => item.status === 'confirmed').map(normalizeBooking) })
+const normalizeBooking = (row: any): Booking => ({ ...row, locksRegion: row.locksRegion ?? row.locks_region ?? true, teacherId: row.teacherId ?? row.teacher_id, slotId: row.slotId ?? row.slot_id, studentId: row.studentId ?? row.student_id, start: row.start ?? row.start_time?.slice(0, 5), end: row.end ?? row.end_time?.slice(0, 5), studentName: row.studentName ?? row.students?.name ?? '', studentGrade: row.studentGrade ?? row.students?.grade, studentSchool: row.studentSchool ?? row.students?.school, studentFocus: row.studentFocus ?? row.students?.focus, studentLocation: row.studentLocation ?? row.students?.location, studentPhone: row.studentPhone ?? row.students?.phone, studentContactMethod: row.studentContactMethod ?? row.students?.contact_method, studentContactName: row.studentContactName ?? row.students?.contact_name })
+const normalizeSlot = (row: any): AvailabilitySlot => ({ ...row, teacherId: row.teacherId ?? row.teacher_id, weekday: row.weekday ?? row.day_of_week, start: row.start ?? row.start_time?.slice(0, 5), end: row.end ?? row.end_time?.slice(0, 5), presetRegion: row.presetRegion ?? row.preset_region ?? null, dynamicRegion: row.dynamicRegion ?? row.bookings?.find((item: any) => item.status === 'confirmed' && (item.locksRegion ?? item.locks_region ?? true))?.region ?? null, bookings: (row.bookings ?? []).filter((item: any) => item.status === 'confirmed').map(normalizeBooking) })
 const normalizeSettings = (row: any): Settings => ({ teacherId: row.teacherId ?? row.teacher_id, bookingOpen: row.bookingOpen ?? row.booking_open, bookingClose: row.bookingClose ?? row.booking_close, tagOptions: row.tagOptions ?? row.tag_options ?? [] })
 
 export async function getPublicTeacher(slug: string): Promise<TeacherProfile | null> {
@@ -394,23 +393,25 @@ export async function teacherCreateBooking(input: TeacherBookingInput, teacherId
   if (conflict) throw new Error('這段時間已經有預約')
   const student: Student = { id: `stu-${Date.now()}`, teacherId, name: input.name.trim(), grade: input.grade.trim(), school: input.school.trim(), focus: input.focus.trim(), location: input.location.trim(), phone: input.phone.trim(), material: input.material, region: input.region.trim(), tags: [], active: true, createdAt: new Date().toISOString() }
   const booking: Booking = { id: `book-${Date.now()}-${Math.random().toString(16).slice(2)}`, teacherId, slotId: input.slotId, studentId: student.id, studentName: student.name, region: input.region.trim(), start: input.start, end: input.end, createdAt: new Date().toISOString(), status: 'confirmed', studentGrade: student.grade, studentSchool: student.school, studentFocus: student.focus, studentLocation: student.location, studentPhone: student.phone }
+  booking.locksRegion = false
   db.students.unshift(student); db.bookings.push(booking); persistMock(); return clone(booking)
 }
 
 export async function teacherBookExistingStudent(studentId: string, slotId: string, start: string, end: string, teacherId: string): Promise<Booking> {
   if (supabase) {
     const { data, error } = await supabase.rpc('teacher_book_existing_student', { p_teacher_id: teacherId, p_student_id: studentId, p_slot_id: slotId, p_start: start, p_end: end })
-    if (error) throw error
+    if (error) throw new Error(error.message, { cause: error })
     return normalizeBooking(data)
   }
   const student = db.students.find((item) => item.id === studentId && item.teacherId === teacherId && item.active)
   const slot = db.slots.find((item) => item.id === slotId && item.teacherId === teacherId)
   const settings = db.settings[teacherId]
   if (settings && Date.now() <= Date.parse(settings.bookingClose)) throw new Error('booking_still_open')
-  if (!student || !student.region || !slot) throw new Error('只能選擇這位老師的正式學生')
-  const publicView = availableSegments(slot, student.region)
+  if (!student || !slot) throw new Error('只能選擇這位老師的正式學生')
+  const publicView = availableSegments(slot)
   if (!publicView?.segments.some((segment) => within(start, segment.start, segment.end) && within(end, segment.start, segment.end) && toMinutes(start) < toMinutes(end))) throw new Error('這段時間目前不可預約，請重新選擇最新空檔')
   const booking: Booking = { id: `book-${Date.now()}-${Math.random().toString(16).slice(2)}`, teacherId, slotId, studentId, studentName: student.name, region: student.region, start, end, createdAt: new Date().toISOString(), status: 'confirmed', studentGrade: student.grade, studentSchool: student.school, studentFocus: student.focus, studentLocation: student.location, studentPhone: student.phone }
+  booking.locksRegion = false
   db.bookings.push(booking); persistMock(); return clone(booking)
 }
 

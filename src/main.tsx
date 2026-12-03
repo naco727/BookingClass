@@ -898,8 +898,7 @@ function DirectStudentBookingModal({ target, regionOptions, teacherId, close, re
 }
 
 function ExistingStudentBookingModal({ slot, gap, students, teacherId, close, reload, notify }: { slot: AvailabilitySlot; gap: TimeRange; students: Student[]; teacherId: string; close: () => void; reload: () => Promise<void>; notify: (message: string) => void }) {
-  const region = slot.presetRegion ?? slot.dynamicRegion
-  const eligibleStudents = students.filter((student) => student.active && student.region && (!region || student.region === region))
+  const eligibleStudents = students.filter((student) => student.active && student.teacherId === teacherId)
   const gapTimes = [gap.start, ...timeOptions.filter((time) => toMinutes(gap.start) < toMinutes(time) && toMinutes(time) < toMinutes(gap.end)), gap.end]
   const [studentId, setStudentId] = useState(eligibleStudents[0]?.id ?? '')
   const [start, setStart] = useState(gap.start)
@@ -923,12 +922,18 @@ function ExistingStudentBookingModal({ slot, gap, students, teacherId, close, re
       notify('已為正式學生建立固定預約')
     } catch (error) {
       const reason = error instanceof Error ? error.message : ''
-      if (reason === 'booking_not_available' || reason === 'region_locked') {
+      if (reason === 'booking_not_available') {
         await reload()
         close()
-        notify('這段時間的空堂或限區已更新，請重新選擇')
+        notify('這段時間的空堂已更新，請重新選擇')
       } else {
-        notify(reason === 'booking_still_open' ? '家長選課結束後才能新增固定課' : reason || '新增預約失敗')
+        const messages: Record<string, string> = {
+          booking_still_open: '家長選課結束後才能新增固定課',
+          student_not_ready: '請重新選擇這位老師的正式學生',
+          invalid_booking_time: '請重新整理課表，再選擇有效的空堂',
+          teacher_only: '請重新登入老師後台',
+        }
+        notify(messages[reason] ?? '新增預約失敗，請稍後再試')
       }
     } finally {
       setSaving(false)
@@ -939,9 +944,9 @@ function ExistingStudentBookingModal({ slot, gap, students, teacherId, close, re
     <div className="modal existing-booking-modal" role="dialog" aria-modal="true" aria-labelledby="existing-booking-title">
       <button type="button" className="modal-close" aria-label="關閉" onClick={close}><X /></button>
       <h2 id="existing-booking-title">新增固定課</h2>
-      <p>{weekdayLabels[slot.weekday]} {gap.start}–{gap.end}{region && ` · ${region}限定`}</p>
+      <p>{weekdayLabels[slot.weekday]} {gap.start}–{gap.end}</p>
       {eligibleStudents.length ? <>
-        <Field label="正式學生"><select value={studentId} onChange={(event) => setStudentId(event.target.value)}>{eligibleStudents.map((student) => <option key={student.id} value={student.id}>{student.name}</option>)}</select></Field>
+        <Field label="正式學生"><select value={studentId} onChange={(event) => setStudentId(event.target.value)}>{eligibleStudents.map((student) => <option key={student.id} value={student.id}>{student.name} · {student.region || '未標記地區'}</option>)}</select></Field>
         <div className="form-grid two">
           <Field label="開始"><TimePicker value={start} options={gapTimes.slice(0, -1)} onChange={changeStart} /></Field>
           <Field label="結束"><TimePicker value={end} options={endOptions} onChange={setEnd} /></Field>
@@ -951,7 +956,7 @@ function ExistingStudentBookingModal({ slot, gap, students, teacherId, close, re
           <button type="button" className="button primary" disabled={!valid || saving} onClick={() => void save()}>{saving ? '儲存中…' : '儲存預約'}</button>
         </div>
       </> : <>
-        <div className="empty-state"><Users size={25} /><h3>{region ? `目前沒有${region}的正式學生` : '目前沒有已設定地區的正式學生'}</h3></div>
+        <div className="empty-state"><Users size={25} /><h3>目前沒有正式學生</h3></div>
         <div className="modal-actions"><button type="button" className="button quiet" onClick={close}>關閉</button></div>
       </>}
     </div>
@@ -1088,7 +1093,7 @@ function BookingActionModal({ booking, slot, teacherId, close, cancel, reload, n
         <span><b>年級</b>{booking.studentGrade || '—'}</span>
         <span><b>學校</b>{booking.studentSchool || '—'}</span>
         <span><b>聯絡方式</b>{displayContact({ phone: booking.studentPhone ?? null, contactMethod: booking.studentContactMethod, contactName: booking.studentContactName })}</span>
-        <span><b>地區</b>{booking.region}</span>
+        <span><b>地區</b>{booking.region || '尚未標記'}</span>
         <span className="student-review-wide"><b>上課地址</b>{booking.studentLocation || '—'}</span>
         <span className="student-review-wide"><b>加強項目</b>{booking.studentFocus || '—'}</span>
       </div>
@@ -1176,7 +1181,7 @@ function WeeklyTimetableV2({ slots, students, onGapDoubleTap, onSlotClick, onBoo
       }}
     >
       <b>{booking.studentName}</b>
-      <small>{booking.start}–{booking.end} · {booking.region}</small>
+      <small>{booking.start}–{booking.end}{booking.region && ` · ${booking.region}`}</small>
     </div>
   }
   return <div className="timetable-panel">
@@ -1221,7 +1226,7 @@ function WeeklyTimetableV2({ slots, students, onGapDoubleTap, onSlotClick, onBoo
                 }}
               >
                 <b>{slot.open ? '可預約空堂' : '未開放'}</b>
-                <small>{gap.start}–{gap.end}{region ? ` · ${region}` : ''}</small>
+                <small>{gap.start}–{gap.end}{region ? ` · 家長限${region}` : ''}</small>
               </div>
             }),
           ])}
