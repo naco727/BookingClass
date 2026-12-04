@@ -504,7 +504,7 @@ async function loadTeacherConsoleSession(user: User): Promise<TeacherConsoleSess
   const [admin, profile] = await Promise.all([
     supabase.rpc('is_teacher_admin'),
     user.app_metadata?.role === 'teacher'
-      ? supabase.from('teachers').select('id, slug, display_name').eq('id', user.id).maybeSingle()
+      ? supabase.from('teachers').select('id, slug, display_name').eq('id', user.id).eq('active', true).maybeSingle()
       : null,
   ])
   if (profile?.error) throw profile.error

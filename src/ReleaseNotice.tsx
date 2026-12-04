@@ -4,8 +4,7 @@ import { Check } from 'lucide-react'
 import { version } from '../package.json'
 
 const releaseNotes = [
-  '老師手動排課時，可選所有正式學生，包含尚未標記地區的學生。',
-  '地區限制適用於家長自行選課。老師手動排入的課仍會占用該段時間。',
+  '加強教師帳號的停用機制。帳號停用後，既有登入狀態也會失去教師資料的讀寫權限。',
 ]
 
 export function ReleaseNotice({ userId }: { userId: string }) {
