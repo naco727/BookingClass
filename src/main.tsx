@@ -931,7 +931,13 @@ function ScheduleTabV2({ slots, students, regionOptions, teacherId, bookingClose
   const [note, setNote] = useState('')
   const [action, setAction] = useState<TimetableAction | null>(null)
   const [scheduleMode, setScheduleMode] = useState<ScheduleMode>('availability')
+  const [availabilityDirty, setAvailabilityDirty] = useState(false)
   const [deletingAll, setDeletingAll] = useState(false)
+  const switchScheduleMode = (next: ScheduleMode) => {
+    if (next === scheduleMode) return
+    if (scheduleMode === 'availability' && availabilityDirty && !window.confirm('空堂設定尚未儲存，確定要切換到課表嗎？未儲存的變更將會遺失。')) return
+    setScheduleMode(next)
+  }
   const beginAdd = (slot: AvailabilitySlot, gap: TimeRange) => {
     if (!bookingClose) { notify('請先載入本學期選課設定'); return }
     if (Date.now() <= Date.parse(bookingClose)) { notify('家長選課結束後，即可在課表新增正式學生'); return }
@@ -952,10 +958,10 @@ function ScheduleTabV2({ slots, students, regionOptions, teacherId, bookingClose
       <button type="button" className="button danger-outline" onClick={() => void clearSchedule()} disabled={deletingAll || !slots.length}>刪除現有課表</button>
     </div>
     <div className="schedule-mode-switch" role="tablist" aria-label="設定與課表">
-      <button className={scheduleMode === 'availability' ? 'active' : ''} onClick={() => setScheduleMode('availability')}>設定</button>
-      <button className={scheduleMode === 'calendar' ? 'active' : ''} onClick={() => setScheduleMode('calendar')}>課表</button>
+      <button className={scheduleMode === 'availability' ? 'active' : ''} onClick={() => switchScheduleMode('availability')}>設定</button>
+      <button className={scheduleMode === 'calendar' ? 'active' : ''} onClick={() => switchScheduleMode('calendar')}>課表</button>
     </div>
-    {scheduleMode === 'availability' ? <AvailabilityRows slots={slots} regionOptions={regionOptions} teacherId={teacherId} reload={reload} notify={notify} /> : <>
+    {scheduleMode === 'availability' ? <AvailabilityRows slots={slots} regionOptions={regionOptions} teacherId={teacherId} reload={reload} notify={notify} onDirtyChange={setAvailabilityDirty} /> : <>
       <div className="schedule-edit-hint"><Clock3 size={15} /> 選課結束後，快速點兩下空堂即可排入正式學生。點一下區塊可編輯。</div>
       <WeeklyTimetableV2 slots={slots} students={students} onGapDoubleTap={beginAdd} onSlotClick={(slot) => setAction({ type: 'slot', slot })} onBookingClick={(booking, slot) => setAction({ type: 'booking', booking, slot })} />
       {!slots.length && <div className="public-empty teacher-empty"><Clock3 size={26} /><h3>目前沒有時段</h3><p>請切換到設定新增上午或下午時段。</p></div>}
@@ -1055,15 +1061,15 @@ function ExistingStudentBookingModal({ slot, gap, students, teacherId, close, re
   </div>
 }
 
-type AvailabilityDraft = { id?: string; weekday: Weekday; period: 'morning' | 'afternoon'; start: string; end: string; region: Region | null; minDurationMinutes?: number | null; note: string; enabled: boolean }
+type AvailabilityDraft = { localKey: string; id?: string; weekday: Weekday; period?: 'morning' | 'afternoon'; start: string; end: string; region: Region | null; minDurationMinutes?: number | null; note: string; enabled?: boolean; bookingCount?: number }
 
 function AvailabilityRowsLegacy({ slots, regionOptions, teacherId, reload, notify }: { slots: AvailabilitySlot[]; regionOptions: string[]; teacherId: string; reload: () => Promise<void>; notify: (message: string) => void }) {
   const [rows, setRows] = useState<AvailabilityDraft[]>([])
   const [saving, setSaving] = useState(false)
-  useEffect(() => { setRows(slots.map((slot) => ({ id: slot.id, weekday: slot.weekday, period: toMinutes(slot.start) < 720 ? 'morning' : 'afternoon', start: slot.start, end: slot.end, region: slot.presetRegion, note: slot.note, enabled: true }))) }, [slots])
+  useEffect(() => { setRows(slots.map((slot) => ({ localKey: slot.id, id: slot.id, weekday: slot.weekday, period: toMinutes(slot.start) < 720 ? 'morning' : 'afternoon', start: slot.start, end: slot.end, region: slot.presetRegion, note: slot.note, enabled: true }))) }, [slots])
   const updateRow = (index: number, patch: Partial<AvailabilityDraft>) => setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
   const periodOf = (startTime: string) => toMinutes(startTime) < 12 * 60 ? 'morning' : 'afternoon'
-  const addRow = (weekday: Weekday, afternoon: boolean) => { const period = afternoon ? 'afternoon' : 'morning'; if (rows.some((row) => row.enabled && row.weekday === weekday && periodOf(row.start) === period)) { notify(`星期${weekdayLabels[weekday].replace('星期', '')}已設定${afternoon ? '下午' : '上午'}時段`); return } setRows((current) => [...current, { weekday, period, start: afternoon ? '13:00' : '09:00', end: afternoon ? '17:00' : '12:00', region: null, note: '', enabled: true }]) }
+  const addRow = (weekday: Weekday, afternoon: boolean) => { const period = afternoon ? 'afternoon' : 'morning'; if (rows.some((row) => row.enabled && row.weekday === weekday && periodOf(row.start) === period)) { notify(`星期${weekdayLabels[weekday].replace('星期', '')}已設定${afternoon ? '下午' : '上午'}時段`); return } setRows((current) => [...current, { localKey: `legacy-${Date.now()}-${Math.random()}`, weekday, period, start: afternoon ? '13:00' : '09:00', end: afternoon ? '17:00' : '12:00', region: null, note: '', enabled: true }]) }
   const saveRows = async () => {
     const active = rows.filter((row) => row.enabled)
     if (active.some((row) => toMinutes(row.start) >= toMinutes(row.end))) { notify('每個空堂的結束時間必須晚於開始時間'); return }
@@ -1082,29 +1088,184 @@ function AvailabilityRowsLegacy({ slots, regionOptions, teacherId, reload, notif
   return <div className="availability-rows"><div className="availability-rows-head"><div><b>每週可授課時間</b><small>每個星期最多一個上午與一個下午；同步後才會建立或更新課表時段。</small></div><button className="button primary" onClick={() => void saveRows()} disabled={saving}>{saving ? '同步中…' : '同步空堂'}</button></div>{(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => { const weekday = Number(value) as Weekday; const dayRows = rows.map((row, index) => ({ row, index })).filter(({ row }) => row.weekday === weekday); const hasMorning = dayRows.some(({ row }) => row.enabled && periodOf(row.start) === 'morning'); const hasAfternoon = dayRows.some(({ row }) => row.enabled && periodOf(row.start) === 'afternoon'); return <div className="availability-day" key={value}><div className="availability-day-title"><b>{label}</b><div><button type="button" className="availability-add" disabled={hasMorning} onClick={() => addRow(weekday, false)}>＋上午</button><button type="button" className="availability-add" disabled={hasAfternoon} onClick={() => addRow(weekday, true)}>＋下午</button></div></div>{dayRows.length === 0 && <p className="availability-none">尚未設定空堂</p>}{dayRows.map(({ row, index }) => <div className={`availability-row ${row.enabled ? '' : 'disabled'}`} key={row.id ?? `new-${index}`}><label className="availability-check"><input type="checkbox" checked={row.enabled} onChange={(event) => updateRow(index, { enabled: event.target.checked })} /><span /></label><select value={row.start} disabled={!row.enabled} onChange={(event) => updateRow(index, { start: event.target.value })}>{timeOptions.slice(0, -1).map((time) => <option key={time}>{time}</option>)}</select><span>～</span><select value={row.end} disabled={!row.enabled} onChange={(event) => updateRow(index, { end: event.target.value })}>{timeOptions.filter((time) => toMinutes(time) > toMinutes(row.start)).map((time) => <option key={time}>{time}</option>)}</select><select className="availability-region" value={row.region ?? ''} disabled={!row.enabled} onChange={(event) => updateRow(index, { region: event.target.value || null })}><option value="">不指定地區</option>{regionOptions.map((item) => <option key={item}>{item}</option>)}</select></div>)}</div>})}</div>
 }
 
-function AvailabilityRows({ slots, regionOptions, teacherId, reload, notify }: { slots: AvailabilitySlot[]; regionOptions: string[]; teacherId: string; reload: () => Promise<void>; notify: (message: string) => void }) {
-  const [rows, setRows] = useState<AvailabilityDraft[]>([])
+function AvailabilityRows({ slots, regionOptions, teacherId, reload, notify, onDirtyChange }: { slots: AvailabilitySlot[]; regionOptions: string[]; teacherId: string; reload: () => Promise<void>; notify: (message: string) => void; onDirtyChange?: (dirty: boolean) => void }) {
+  const toDrafts = (source: AvailabilitySlot[]): AvailabilityDraft[] =>
+    source.map((slot) => ({
+      localKey: slot.id,
+      id: slot.id,
+      weekday: slot.weekday,
+      start: slot.start,
+      end: slot.end,
+      region: slot.presetRegion,
+      minDurationMinutes: slot.minDurationMinutes ?? null,
+      note: slot.note,
+      bookingCount: slot.bookings.length,
+    }))
+  const [rows, setRows] = useState<AvailabilityDraft[]>(() => toDrafts(slots))
   const [saving, setSaving] = useState(false)
-  useEffect(() => { setRows(slots.map((slot) => ({ id: slot.id, weekday: slot.weekday, period: toMinutes(slot.start) < 720 ? 'morning' : 'afternoon', start: slot.start, end: slot.end, region: slot.presetRegion, minDurationMinutes: slot.minDurationMinutes ?? null, note: slot.note, enabled: true }))) }, [slots])
-  const updateRow = (index: number, patch: Partial<AvailabilityDraft>) => setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
-  const addRow = (weekday: Weekday, afternoon: boolean) => setRows((current) => [...current, { weekday, period: afternoon ? 'afternoon' : 'morning', start: afternoon ? '13:00' : '09:00', end: afternoon ? '17:00' : '12:00', region: null, minDurationMinutes: null, note: '', enabled: true }])
+  useEffect(() => { setRows(toDrafts(slots)) }, [slots])
+
+  const serialize = (list: AvailabilityDraft[]) => JSON.stringify(
+    list.map((row) => ({
+      id: row.id ?? null,
+      weekday: row.weekday,
+      start: row.start,
+      end: row.end,
+      region: row.region ?? null,
+      minDurationMinutes: isWeekend(row.weekday) ? (row.minDurationMinutes ?? null) : null,
+      note: row.note ?? '',
+    })).sort((a, b) => a.weekday - b.weekday || toMinutes(a.start) - toMinutes(b.start)),
+  )
+  const isDirty = serialize(rows) !== serialize(toDrafts(slots))
+  useEffect(() => { onDirtyChange?.(isDirty) }, [isDirty, onDirtyChange])
+
+  const updateRow = (localKey: string, patch: Partial<AvailabilityDraft>) =>
+    setRows((current) => current.map((row) => row.localKey === localKey ? { ...row, ...patch } : row))
+
+  const nextDefaultRange = (weekday: Weekday): { start: string; end: string } => {
+    const existing = rows.filter((row) => row.weekday === weekday).sort((a, b) => toMinutes(a.start) - toMinutes(b.start))
+    if (!existing.length) return isWeekend(weekday) ? { start: '09:00', end: '17:00' } : { start: '12:00', end: '21:00' }
+    const lastEnd = toMinutes(existing[existing.length - 1].end)
+    if (lastEnd <= 12 * 60) return { start: '13:00', end: '17:00' }
+    if (lastEnd <= 17 * 60) return { start: '18:00', end: '21:00' }
+    const firstStart = toMinutes(existing[0].start)
+    if (firstStart >= 12 * 60) return { start: '09:00', end: '12:00' }
+    const nextStart = Math.min(lastEnd + 60, 22 * 60)
+    const nextEnd = Math.min(nextStart + 120, 23 * 60 + 45)
+    return { start: fromMinutes(nextStart), end: fromMinutes(Math.max(nextEnd, nextStart + 60)) }
+  }
+
+  const addRow = (weekday: Weekday) => {
+    const range = nextDefaultRange(weekday)
+    setRows((current) => [...current, {
+      localKey: `new-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      weekday,
+      start: range.start,
+      end: range.end,
+      region: null,
+      minDurationMinutes: null,
+      note: '',
+      bookingCount: 0,
+    }])
+  }
+
+  const removeRow = (row: AvailabilityDraft) => {
+    if (row.bookingCount && !window.confirm(`${weekdayLabels[row.weekday]} ${row.start}–${row.end} 已有 ${row.bookingCount} 筆預約，儲存後會一併刪除這些預約，確定要移除嗎？`)) return
+    setRows((current) => current.filter((item) => item.localKey !== row.localKey))
+  }
+
+  const copyToWeekdays = (sourceWeekday: Weekday) => {
+    const sourceRows = rows.filter((row) => row.weekday === sourceWeekday)
+    if (!sourceRows.length) return
+    const targetDays: Weekday[] = [1, 2, 3, 4, 5].filter((day): day is Weekday => day !== sourceWeekday)
+    const lockedDays = targetDays.filter((day) => rows.some((row) => row.weekday === day && (row.bookingCount ?? 0) > 0))
+    setRows((current) => {
+      const kept = current.filter((row) => !targetDays.includes(row.weekday) || lockedDays.includes(row.weekday))
+      const copied = targetDays
+        .filter((day) => !lockedDays.includes(day))
+        .flatMap((day) => sourceRows.map((src, idx) => ({
+          localKey: `copy-${day}-${Date.now()}-${idx}-${Math.random().toString(16).slice(2)}`,
+          weekday: day,
+          start: src.start,
+          end: src.end,
+          region: src.region,
+          minDurationMinutes: null,
+          note: src.note,
+          bookingCount: 0,
+        })))
+      return [...kept, ...copied]
+    })
+    notify(lockedDays.length
+      ? `已套用到其他平日（${lockedDays.map((d) => weekdayLabels[d].replace('星期', '週')).join('、')}已有預約已略過）`
+      : '已套用到週一～週五，請記得按儲存')
+  }
+
   const saveRows = async () => {
-    const active = rows.filter((row) => row.enabled)
-    if (active.some((row) => toMinutes(row.start) >= toMinutes(row.end))) { notify('每個空堂的結束時間必須晚於開始時間'); return }
-    const periods = active.map((row) => `${row.weekday}-${row.period}`)
-    if (new Set(periods).size !== periods.length) { notify('每個星期只能設定一個上午與一個下午時段'); return }
+    if (rows.some((row) => toMinutes(row.start) >= toMinutes(row.end))) { notify('每個時段的結束時間必須晚於開始時間'); return }
+    for (const day of [0, 1, 2, 3, 4, 5, 6] as Weekday[]) {
+      const dayList = rows.filter((row) => row.weekday === day).sort((a, b) => toMinutes(a.start) - toMinutes(b.start))
+      for (let i = 1; i < dayList.length; i++) {
+        if (toMinutes(dayList[i].start) < toMinutes(dayList[i - 1].end)) {
+          notify(`${weekdayLabels[day]} 的時段有重疊，請調整後再儲存`)
+          return
+        }
+      }
+    }
     setSaving(true)
     try {
-      for (const row of active) {
-        const minDurationMinutes = isWeekend(row.weekday) ? row.minDurationMinutes : null
+      const keptIds = new Set(rows.map((row) => row.id).filter((id): id is string => Boolean(id)))
+      for (const original of slots) {
+        if (!keptIds.has(original.id)) await deleteSlot(original.id, teacherId)
+      }
+      for (const row of rows) {
+        const minDurationMinutes = isWeekend(row.weekday) ? (row.minDurationMinutes ?? null) : null
         if (row.id) await updateSlot(row.id, { weekday: row.weekday, start: row.start, end: row.end, presetRegion: row.region, minDurationMinutes, open: true, note: row.note }, teacherId)
         else await addSlot({ weekday: row.weekday, start: row.start, end: row.end, presetRegion: row.region, minDurationMinutes, open: true, note: row.note }, teacherId)
       }
-      for (const row of rows.filter((item) => !item.enabled && item.id)) { const original = slots.find((slot) => slot.id === row.id); if (!original?.bookings.length) await deleteSlot(row.id!, teacherId) }
-      await reload(); notify('空堂設定已同步')
-    } catch (error) { notify(error instanceof Error ? error.message : '空堂設定儲存失敗') } finally { setSaving(false) }
+      await reload()
+      notify('空堂設定已儲存')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '空堂設定儲存失敗')
+    } finally {
+      setSaving(false)
+    }
   }
-  return <div className="availability-rows"><div className="availability-rows-head"><div><b>每週可授課時間</b><small>每個星期最多一個上午與一個下午；同步後才會建立或更新課表時段。</small></div><button className="button primary" onClick={() => void saveRows()} disabled={saving}>{saving ? '同步中…' : '同步空堂'}</button></div>{(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => { const weekday = Number(value) as Weekday; const dayRows = rows.map((row, index) => ({ row, index })).filter(({ row }) => row.weekday === weekday); const hasMorning = dayRows.some(({ row }) => row.enabled && row.period === 'morning'); const hasAfternoon = dayRows.some(({ row }) => row.enabled && row.period === 'afternoon'); return <div className="availability-day" key={value}><div className="availability-day-title"><b>{label}</b><div><button type="button" className="availability-add" disabled={hasMorning} onClick={() => addRow(weekday, false)}>＋上午</button><button type="button" className="availability-add" disabled={hasAfternoon} onClick={() => addRow(weekday, true)}>＋下午</button></div></div>{dayRows.length === 0 && <p className="availability-none">尚未設定空堂</p>}{dayRows.map(({ row, index }) => { const periodEnd = row.period === 'morning' ? 720 : 24 * 60; const periodOptions = timeOptions.filter((time) => toMinutes(time) >= (row.period === 'morning' ? 0 : 720) && toMinutes(time) <= periodEnd - 15); const endOptions = timeOptions.filter((time) => toMinutes(time) > toMinutes(row.start) && toMinutes(time) <= periodEnd); return <div className={`availability-row ${row.period} ${row.enabled ? '' : 'disabled'}`} key={row.id ?? `new-${index}`}><label className="availability-check"><input type="checkbox" checked={row.enabled} onChange={(event) => updateRow(index, { enabled: event.target.checked })} /><span /></label><TimePicker value={row.start} options={periodOptions} disabled={!row.enabled} onChange={(value) => updateRow(index, { start: value, end: toMinutes(value) >= toMinutes(row.end) ? (timeOptions.find((item) => toMinutes(item) > toMinutes(value) && toMinutes(item) <= periodEnd) ?? row.end) : row.end })} /><span>～</span><TimePicker value={row.end} options={endOptions} disabled={!row.enabled} onChange={(value) => updateRow(index, { end: value })} /><select className="availability-region" value={row.region ?? ''} disabled={!row.enabled} onChange={(event) => updateRow(index, { region: event.target.value || null })}><option value="">不指定地區</option>{regionOptions.map((item) => <option key={item}>{item}</option>)}</select>{isWeekend(weekday) && <label className="weekend-duration-toggle"><input type="checkbox" checked={row.minDurationMinutes === 90} disabled={!row.enabled} onChange={(event) => updateRow(index, { minDurationMinutes: event.target.checked ? 90 : null })} /><span>只開放 1.5 小時以上</span></label>}</div>})}</div>})}</div>
+
+  return <div className="availability-rows">
+    <div className="availability-rows-head">
+      <div>
+        <b>每週可授課時間</b>
+        <small>自由設定每天的開放時段（例如 12:00～21:00），同一天不重疊即可。</small>
+      </div>
+      <button className="button primary" onClick={() => void saveRows()} disabled={saving || !isDirty}>{saving ? '儲存中…' : isDirty ? '儲存空堂設定' : '已同步最新設定'}</button>
+    </div>
+    {(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => {
+      const weekday = Number(value) as Weekday
+      const dayRows = rows.filter((row) => row.weekday === weekday).sort((a, b) => toMinutes(a.start) - toMinutes(b.start))
+      return <div className="availability-day" key={value}>
+        <div className="availability-day-title">
+          <b>{label}</b>
+          <div className="availability-day-actions">
+            {!isWeekend(weekday) && dayRows.length > 0 && <button type="button" className="availability-copy" onClick={() => copyToWeekdays(weekday)}>套用到週一～五</button>}
+            <button type="button" className="availability-add" onClick={() => addRow(weekday)}>＋新增時段</button>
+          </div>
+        </div>
+        {dayRows.length === 0 && <p className="availability-none">尚未設定空堂</p>}
+        {dayRows.map((row) => {
+          const endOptions = timeOptions.filter((time) => toMinutes(time) > toMinutes(row.start))
+          return <div className="availability-row availability-row-free" key={row.localKey}>
+            <select aria-label={`${label}開始時間`} value={row.start} onChange={(event) => {
+              const nextStart = event.target.value
+              const nextEnd = toMinutes(nextStart) >= toMinutes(row.end) ? (timeOptions.find((item) => toMinutes(item) > toMinutes(nextStart)) ?? row.end) : row.end
+              updateRow(row.localKey, { start: nextStart, end: nextEnd })
+            }}>
+              {timeOptions.slice(0, -1).map((time) => <option key={time}>{time}</option>)}
+            </select>
+            <span>～</span>
+            <select aria-label={`${label}結束時間`} value={row.end} onChange={(event) => updateRow(row.localKey, { end: event.target.value })}>
+              {endOptions.map((time) => <option key={time}>{time}</option>)}
+            </select>
+            <select aria-label={`${label}地區`} className="availability-region" value={row.region ?? ''} onChange={(event) => updateRow(row.localKey, { region: event.target.value || null })}>
+              <option value="">不指定地區</option>
+              {regionOptions.map((item) => <option key={item}>{item}</option>)}
+            </select>
+            <button type="button" className="icon-button delete-icon availability-delete" aria-label={`刪除${label} ${row.start}–${row.end}`} onClick={() => removeRow(row)}><Trash2 size={15} /></button>
+            {isWeekend(weekday) && <label className="weekend-duration-toggle">
+              <input type="checkbox" checked={row.minDurationMinutes === 90} onChange={(event) => updateRow(row.localKey, { minDurationMinutes: event.target.checked ? 90 : null })} />
+              <span>只開放 1.5 小時以上</span>
+            </label>}
+          </div>
+        })}
+      </div>
+    })}
+    {isDirty && <div className="availability-save-bar" role="status">
+      <span>有尚未儲存的空堂變更</span>
+      <div>
+        <button type="button" className="button quiet" disabled={saving} onClick={() => setRows(toDrafts(slots))}>還原</button>
+        <button type="button" className="button primary" disabled={saving} onClick={() => void saveRows()}>{saving ? '儲存中…' : '儲存空堂設定'}</button>
+      </div>
+    </div>}
+  </div>
 }
 
 function SlotEditorModal({ slot, regionOptions, teacherId, close, reload, notify }: { slot: AvailabilitySlot; regionOptions: string[]; teacherId: string; close: () => void; reload: () => Promise<void>; notify: (message: string) => void }) {
@@ -1323,7 +1484,7 @@ function WeeklyTimetableV2({ slots, students, onGapDoubleTap, onSlotClick, onBoo
                 }}
               >
                 <b>{slot.open ? '可預約空堂' : '未開放'}</b>
-                <small>{gap.start}–{gap.end}{region ? ` · 家長限${region}` : ''}</small>
+                <small>{gap.start}–{gap.end}{region ? ` · 家長限${region}` : ''}{slot.minDurationMinutes ? ` · 限${formatDurationHours(slot.minDurationMinutes)}+` : ''}</small>
               </div>
             }),
           ])}
