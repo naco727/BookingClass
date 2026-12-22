@@ -663,6 +663,15 @@ body:has(.picker-dialog[open]) { overflow:hidden; }
 .slot-control span { color:#79908a; font-size:11px; white-space:nowrap; }
 .slot-control select { min-width:0; }
 .slot-connector { color:#79908a; font-size:11px; }
+.aligned-slot-options { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.aligned-option { display:inline-flex; align-items:center; gap:8px; padding:9px 12px; border:1px solid #d5e1d8; border-radius:9px; background:#fbfcf9; color:#385d56; font-size:12px; cursor:pointer; }
+.aligned-option b { font:600 13px 'DM Mono'; }
+.aligned-option small { padding:2px 6px; border-radius:999px; background:#eef3ee; color:#62786e; font-size:10px; }
+.aligned-option.selected { background:#e7f4ed; border-color:#5f8879; color:#28584e; box-shadow:0 0 0 2px rgba(95,136,121,.12); }
+.aligned-option.selected small { background:#5f8879; color:#fff; }
+.weekend-duration-toggle { grid-column:2 / -1; display:inline-flex; align-items:center; gap:7px; margin-top:2px; color:#4f776d; font-size:11px; cursor:pointer; }
+.weekend-duration-toggle input { accent-color:#5f8879; }
+.duration-hours-input { margin-top:10px; width:140px; max-width:100%; padding:9px 11px; border:1px solid #dfe5de; border-radius:8px; background:#fbfcf9; color:var(--ink); font:600 13px 'DM Mono'; }
 
 .contact-fields { min-width:0; padding:0; border:0; margin:14px 0 18px; }
 .contact-fields legend { padding:0; margin-bottom:8px; color:#5b706a; font-size:12px; font-weight:700; }

@@ -16,6 +16,14 @@ const navItems: Array<{ id: View; label: string }> = [{ id: 'home', label: '首�
 const weekdayLabels: Record<Weekday, string> = { 0: '星期日', 1: '星期一', 2: '星期二', 3: '星期三', 4: '星期四', 5: '星期五', 6: '星期六' }
 const formatTimestamp = (value: string) => new Intl.DateTimeFormat('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
 const timeOptions = Array.from({ length: 96 }, (_, index) => `${String(Math.floor(index / 4)).padStart(2, '0')}:${String((index % 4) * 15).padStart(2, '0')}`)
+const isWeekend = (weekday: Weekday) => weekday === 0 || weekday === 6
+const formatDurationHours = (minutes: number) => `${Number((minutes / 60).toFixed(2))} 小時`
+const parseDurationMinutes = (hoursText: string): number | null => {
+  const parsed = Number(hoursText.trim())
+  if (!hoursText.trim() || !Number.isFinite(parsed) || parsed < 0.5 || parsed > 8) return null
+  const minutes = Math.round(parsed * 60)
+  return minutes % 15 === 0 ? minutes : null
+}
 const publicLink = (teacherSlug: string, mode: 'book' | 'register' | 'availability') => {
   const url = new URL(import.meta.env.BASE_URL || '/', window.location.origin)
   url.searchParams.set('teacher', teacherSlug)
@@ -519,14 +527,34 @@ function ParentBookingPage({ notify, teacher }: { notify: (message: string) => v
   }
   const chooseStudent = async (item: PublicStudent) => { setStudent(item); setMatches([]); setLoading(true); try { setAvailability(await getParentAvailability(item.id, teacherId)) } catch (error) { notify(error instanceof Error ? error.message : '讀取時段失敗') } finally { setLoading(false) } }
   const refresh = async () => { if (!student) return; setLoading(true); try { setAvailability(await getParentAvailability(student.id, teacherId)); setSelected({}); notify('已更新最新可選時段') } finally { setLoading(false) } }
-  const submit = async () => { const selections = Object.values(selected); if (!selections.length) { notify('請先選擇至少一個時段'); return } const invalid = selections.some((selection) => { const slot = availability.find((item) => item.id === selection.slotId); return !slot?.segments.some((segment) => isValidBookingRange(selection.start, selection.end, segment)) }); if (invalid) { notify('上課時間必須完整落在目前可選空檔內，請重新選擇'); return } setLoading(true); try { const response = await bookSelections(student!.id, selections, teacherId); setResult({ success: response.bookings.length, rejected: response.rejected.length }); setSelected({}); await refresh() } catch (error) { notify(error instanceof Error ? error.message : '選課失敗') } finally { setLoading(false) } }
+  const submit = async () => {
+    const selections = Object.values(selected)
+    if (!selections.length) { notify('請先選擇至少一個時段'); return }
+    const duration = student?.lessonDurationMinutes ?? 60
+    const invalid = selections.some((selection) => {
+      const slot = availability.find((item) => item.id === selection.slotId)
+      return !slot?.segments.some((segment) => isAlignedBookingRange(selection.start, selection.end, segment, duration))
+    })
+    if (invalid) { notify('上課時間必須符合指定時長，並靠前或靠後對齊可選空檔'); return }
+    setLoading(true)
+    try {
+      const response = await bookSelections(student!.id, selections, teacherId)
+      setResult({ success: response.bookings.length, rejected: response.rejected.length })
+      setSelected({})
+      await refresh()
+    } catch (error) {
+      notify(error instanceof Error ? error.message : '選課失敗')
+    } finally {
+      setLoading(false)
+    }
+  }
   return <div className="page-width booking-page"><div className="page-heading booking-heading compact-page-heading"><div><div className="eyebrow">PARENT COURSE SELECTION</div><h1>家長選課</h1></div></div>{bookingOpen === null ? <div className="empty-state"><Clock3 size={25} /><h3>確認選課期間中…</h3></div> : !bookingOpen ? <div className="booking-closed-state"><Clock3 size={30} /><h2>不在選課期間</h2><p>目前無法選課，請依老師通知的時間再回來。</p></div> : !student ? <div className="lookup-card"><h2>輸入學生姓名</h2><form onSubmit={search} className="lookup-form contact-lookup-form">
         <div className="lookup-fields">
           <input aria-label="學生姓名" value={name} onChange={(event) => { setName(event.target.value); setNeedsContact(false); setContactConfirmation(''); setMatches([]) }} required disabled={loading} placeholder="學生姓名" autoComplete="off" />
           {needsContact && <Field label="聯絡名稱或電話末三碼" required><input value={contactConfirmation} onChange={(event) => setContactConfirmation(event.target.value)} required disabled={loading} maxLength={80} autoComplete="off" /></Field>}
         </div>
         <button className="button primary" disabled={loading}>{needsContact ? '確認學生' : '查詢'} <ChevronRight size={17} /></button>
-      </form>{matches.length > 0 && <div className="match-list"><div className="match-label">確認選課學生</div>{matches.map((item) => <button className="match-row" key={item.id} onClick={() => chooseStudent(item)}><span className="avatar">{item.name.slice(0, 1)}</span><span><b>{item.name}</b><small>{item.region}</small></span><ChevronRight size={17} /></button>)}</div>}<div className="privacy-note"><ShieldCheck size={16} /><span>只顯示符合的學生與可選時段。</span></div></div> : <div className="booking-workspace"><div className="selected-student"><div><span className="eyebrow">CURRENT STUDENT</span><h2>{student.name} <span>{student.region}</span></h2></div><button className="button quiet" onClick={() => { setStudent(null); setAvailability([]); setNeedsContact(false); setContactConfirmation('') }}>切換學生</button></div><div className="availability-toolbar"><div><h2>可選時段</h2></div><button className="refresh-button" onClick={refresh}><RefreshCw size={16} className={loading ? 'spin' : ''} /> 更新</button></div>{result && <div className="result-banner"><Check size={18} /><span>已成功選課 {result.success} 段{result.rejected ? `，${result.rejected} 段已被其他人先選走。` : ''}</span><button onClick={() => setResult(null)}><X size={16} /></button></div>}{availability.length ? <div className="slot-list">{availability.map((slot) => <BookableSlot key={slot.id} slot={slot} selection={selected[slot.id]} onChange={(selection) => setSelected((current) => selection ? { ...current, [slot.id]: selection } : Object.fromEntries(Object.entries(current).filter(([id]) => id !== slot.id)))} />)}</div> : <div className="empty-state"><CalendarDays size={25} /><h3>目前沒有可選時段</h3></div>}<div className="booking-submit"><div><b>{Object.keys(selected).length}</b> 個時段</div><button className="button primary" disabled={loading || !Object.keys(selected).length} onClick={submit}>{loading ? '確認中…' : '送出選課'} <Check size={17} /></button></div></div>}</div>
+      </form>{matches.length > 0 && <div className="match-list"><div className="match-label">確認選課學生</div>{matches.map((item) => <button className="match-row" key={item.id} onClick={() => chooseStudent(item)}><span className="avatar">{item.name.slice(0, 1)}</span><span><b>{item.name}</b><small>{item.region}</small></span><ChevronRight size={17} /></button>)}</div>}<div className="privacy-note"><ShieldCheck size={16} /><span>只顯示符合的學生與可選時段。</span></div></div> : <div className="booking-workspace"><div className="selected-student"><div><span className="eyebrow">CURRENT STUDENT</span><h2>{student.name} <span>{student.region} · {formatDurationHours(student.lessonDurationMinutes)}</span></h2></div><button className="button quiet" onClick={() => { setStudent(null); setAvailability([]); setNeedsContact(false); setContactConfirmation('') }}>切換學生</button></div><div className="availability-toolbar"><div><h2>可選時段</h2></div><button className="refresh-button" onClick={refresh}><RefreshCw size={16} className={loading ? 'spin' : ''} /> 更新</button></div>{result && <div className="result-banner"><Check size={18} /><span>已成功選課 {result.success} 段{result.rejected ? `，${result.rejected} 段已被其他人先選走。` : ''}</span><button onClick={() => setResult(null)}><X size={16} /></button></div>}{availability.length ? <div className="slot-list">{availability.map((slot) => <BookableSlot key={slot.id} slot={slot} durationMinutes={student.lessonDurationMinutes} selection={selected[slot.id]} onChange={(selection) => setSelected((current) => selection ? { ...current, [slot.id]: selection } : Object.fromEntries(Object.entries(current).filter(([id]) => id !== slot.id)))} />)}</div> : <div className="empty-state"><CalendarDays size={25} /><h3>目前沒有可選時段</h3></div>}<div className="booking-submit"><div><b>{Object.keys(selected).length}</b> 個時段</div><button className="button primary" disabled={loading || !Object.keys(selected).length} onClick={submit}>{loading ? '確認中…' : '送出選課'} <Check size={17} /></button></div></div>}</div>
 }
 
 function TeacherAvailabilityPage({ notify, teacher }: { notify: (message: string) => void; teacher: TeacherProfile | null }) {
@@ -534,7 +562,7 @@ function TeacherAvailabilityPage({ notify, teacher }: { notify: (message: string
   const [loading, setLoading] = useState(true)
   useEffect(() => { void getTeacherAvailability(teacher?.id ?? 'teacher-a').then(setSlots).catch((error) => notify(error instanceof Error ? error.message : '讀取老師課表失敗')).finally(() => setLoading(false)) }, [teacher?.id])
   const daySlots = (weekday: Weekday) => slots.filter((slot) => slot.weekday === weekday)
-  return <div className="public-availability-page"><div className="availability-hero"><div className="availability-icon"><CalendarDays size={25} /></div><div><span className="eyebrow">TEACHER AVAILABILITY</span><h1>{teacher?.displayName ?? '老師'} 的空堂時段</h1><p>以下是老師目前開放的固定星期課表，實際可選時間會依資料庫即時更新。</p></div></div>{loading ? <div className="public-empty">正在載入目前空堂…</div> : slots.length === 0 ? <div className="public-empty"><Clock3 size={28} /><h2>目前不開放</h2><p>老師目前沒有可提供的空堂時段。</p></div> : <div className="public-week-grid">{(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => { const entries = daySlots(Number(value) as Weekday); return <section className="public-day-card" key={value}><div className="public-day-heading"><b>{label.replace('星期', '週')}</b><span>{entries.length ? `${entries.length} 段` : '不開放'}</span></div>{entries.length ? entries.flatMap((slot) => slot.segments.map((segment) => <div className="public-open-time" key={`${slot.id}-${segment.start}`}><span>{segment.start}–{segment.end}</span>{(slot.effectiveRegion || slot.presetRegion) && <small>{slot.effectiveRegion || slot.presetRegion}適用</small>}</div>)) : <p>不開放</p>}</section>})}</div>}</div>
+  return <div className="public-availability-page"><div className="availability-hero"><div className="availability-icon"><CalendarDays size={25} /></div><div><span className="eyebrow">TEACHER AVAILABILITY</span><h1>{teacher?.displayName ?? '老師'} 的空堂時段</h1><p>以下是老師目前開放的固定星期課表，實際可選時間會依資料庫即時更新。</p></div></div>{loading ? <div className="public-empty">正在載入目前空堂…</div> : slots.length === 0 ? <div className="public-empty"><Clock3 size={28} /><h2>目前不開放</h2><p>老師目前沒有可提供的空堂時段。</p></div> : <div className="public-week-grid">{(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => { const entries = daySlots(Number(value) as Weekday); return <section className="public-day-card" key={value}><div className="public-day-heading"><b>{label.replace('星期', '週')}</b><span>{entries.length ? `${entries.length} 段` : '不開放'}</span></div>{entries.length ? entries.flatMap((slot) => slot.segments.map((segment) => <div className="public-open-time" key={`${slot.id}-${segment.start}`}><span>{segment.start}–{segment.end}</span>{(slot.effectiveRegion || slot.presetRegion || slot.minDurationMinutes) && <small>{[slot.effectiveRegion || slot.presetRegion ? `${slot.effectiveRegion || slot.presetRegion}適用` : '', slot.minDurationMinutes ? `限${formatDurationHours(slot.minDurationMinutes)}以上` : ''].filter(Boolean).join(' · ')}</small>}</div>)) : <p>不開放</p>}</section>})}</div>}</div>
 }
 
 function TeacherPasswordSetup({ mode, onComplete, notify }: { mode: 'invite' | 'recovery'; onComplete: () => void; notify: (message: string) => void }) {
@@ -558,11 +586,62 @@ function TeacherPasswordSetup({ mode, onComplete, notify }: { mode: 'invite' | '
   return <div className="login-page compact-login"><div className="login-panel"><div className="login-brand-mark"><img className="brand-image" src={`${import.meta.env.BASE_URL}app-icon.jpg`} alt="課間" /></div><div className="eyebrow">{mode === 'invite' ? 'TEACHER INVITATION' : 'TEACHER PASSWORD'}</div><h2>設定老師後台密碼</h2><p className="auth-help">請設定之後登入老師後台使用的密碼。</p><form onSubmit={submit}><Field label="新密碼"><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} autoComplete="new-password" required /></Field><Field label="再次輸入密碼"><input type="password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} minLength={8} autoComplete="new-password" required /></Field><button className="button primary full" disabled={loading}>{loading ? '儲存中…' : '儲存密碼並前往登入'} <Check size={17} /></button></form></div></div>
 }
 
-function BookableSlot({ slot, selection, onChange }: { slot: PublicAvailability; selection?: BookingSelection; onChange: (selection?: BookingSelection) => void }) { const [segmentIndex, setSegmentIndex] = useState(0); const segment = slot.segments[segmentIndex] ?? slot.segments[0]; const start = selection?.start ?? segment.start; const end = selection?.end ?? segment.end; const segmentTimes = timeOptions.filter((time) => withinTime(time, segment.start, segment.end)); const startOptions = segmentTimes.filter((time) => toMinutes(time) < toMinutes(end)); const endOptions = segmentTimes.filter((time) => toMinutes(time) > toMinutes(start)); const updateRange = (nextStart: string, nextEnd: string) => { if (isValidBookingRange(nextStart, nextEnd, segment)) onChange({ slotId: slot.id, start: nextStart, end: nextEnd }) }; return <div className={selection ? 'book-slot selected' : 'book-slot'}><div className="slot-info"><label className="slot-check"><input type="checkbox" checked={Boolean(selection)} onChange={(e) => onChange(e.target.checked ? { slotId: slot.id, start: segment.start, end: segment.end } : undefined)} /><span /></label><div><div className="slot-date">{weekdayLabels[slot.weekday]} {slot.effectiveRegion && <span className="region-lock"><MapPin size={12} />{slot.effectiveRegion}限定</span>}</div><h3>{slot.segments.map((gap) => `${gap.start} — ${gap.end}`).join('　')}</h3><p>{slot.note || '老師開放時段'} · 目前顯示可選空檔</p></div></div>{selection && <div className="slot-editor">{slot.segments.length > 1 && <label className="slot-control"><span>空檔</span><TimePicker value={segment.start} options={slot.segments.map((gap) => gap.start)} onChange={(nextStart) => { const next = slot.segments.findIndex((gap) => gap.start === nextStart); if (next >= 0) { setSegmentIndex(next); onChange({ slotId: slot.id, start: slot.segments[next].start, end: slot.segments[next].end }) } }} /></label>}<label className="slot-control"><span>開始</span><TimePicker value={start} options={startOptions} onChange={(nextStart) => updateRange(nextStart, end)} /></label><span className="slot-connector">至</span><label className="slot-control"><span>結束</span><TimePicker value={end} options={endOptions} onChange={(nextEnd) => updateRange(start, nextEnd)} /></label></div>}</div> }
+function BookableSlot({ slot, durationMinutes, selection, onChange }: { slot: PublicAvailability; durationMinutes: number; selection?: BookingSelection; onChange: (selection?: BookingSelection) => void }) {
+  const options = slot.segments.flatMap((segment) => {
+    const segStart = toMinutes(segment.start)
+    const segEnd = toMinutes(segment.end)
+    if (segEnd - segStart < durationMinutes) return []
+    const frontEnd = fromMinutes(segStart + durationMinutes)
+    const items = [{ start: segment.start, end: frontEnd, tag: segEnd - segStart === durationMinutes ? '剛好吻合' : '靠前排' }]
+    if (segEnd - segStart > durationMinutes) {
+      items.push({ start: fromMinutes(segEnd - durationMinutes), end: segment.end, tag: '靠後排' })
+    }
+    return items
+  })
+  if (!options.length) return null
+  const firstOption = options[0]
+  return <div className={selection ? 'book-slot selected' : 'book-slot'}>
+    <div className="slot-info">
+      <label className="slot-check">
+        <input type="checkbox" checked={Boolean(selection)} onChange={(e) => onChange(e.target.checked ? { slotId: slot.id, start: firstOption.start, end: firstOption.end } : undefined)} />
+        <span />
+      </label>
+      <div>
+        <div className="slot-date">
+          {weekdayLabels[slot.weekday]}
+          {slot.effectiveRegion && <span className="region-lock"><MapPin size={12} />{slot.effectiveRegion}限定</span>}
+          {slot.minDurationMinutes && <span className="region-lock">限{formatDurationHours(slot.minDurationMinutes)}以上</span>}
+        </div>
+        <h3>{slot.segments.map((gap) => `${gap.start} — ${gap.end}`).join('　')}</h3>
+        <p>{slot.note || '老師開放時段'} · 固定 {formatDurationHours(durationMinutes)}（已預留 15 分鐘通勤，需靠前或靠後對齊）</p>
+      </div>
+    </div>
+    {selection && <div className="slot-editor aligned-slot-options" role="radiogroup" aria-label="選擇對齊時段">
+      {options.map((option) => {
+        const active = selection.start === option.start && selection.end === option.end
+        return <button
+          type="button"
+          key={`${option.start}-${option.end}`}
+          role="radio"
+          aria-checked={active}
+          className={active ? 'aligned-option selected' : 'aligned-option'}
+          onClick={() => onChange({ slotId: slot.id, start: option.start, end: option.end })}
+        >
+          <b>{option.start} — {option.end}</b>
+          <small>{option.tag}</small>
+        </button>
+      })}
+    </div>}
+  </div>
+}
 const toMinutes = (value: string) => { const [hour, minute] = value.split(':').map(Number); return hour * 60 + minute }
 const fromMinutes = (value: number) => `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`
 const withinTime = (time: string, start: string, end: string) => toMinutes(time) >= toMinutes(start) && toMinutes(time) <= toMinutes(end)
 const isValidBookingRange = (start: string, end: string, segment: { start: string; end: string }) => toMinutes(start) >= toMinutes(segment.start) && toMinutes(end) <= toMinutes(segment.end) && toMinutes(start) < toMinutes(end)
+const isAlignedBookingRange = (start: string, end: string, segment: { start: string; end: string }, durationMinutes: number) =>
+  isValidBookingRange(start, end, segment)
+  && toMinutes(end) - toMinutes(start) === durationMinutes
+  && (toMinutes(start) === toMinutes(segment.start) || toMinutes(end) === toMinutes(segment.end))
 function freeSegmentsForSlot(slot: AvailabilitySlot, excludedBookingId?: string): TimeRange[] {
   const occupied = slot.bookings.filter((booking) => booking.id !== excludedBookingId && booking.status === 'confirmed')
     .sort((a, b) => toMinutes(a.start) - toMinutes(b.start))
@@ -660,27 +739,33 @@ function StudentsTab({ registrations, students, tagOptions, teacherId, reload, n
       <div className="tab-switch"><button className={filter === 'pending' ? 'active' : ''} onClick={() => setFilter('pending')}>待審核 <b>{pending.length}</b></button><button className={filter === 'students' ? 'active' : ''} onClick={() => setFilter('students')}>正式學生 <b>{students.length}</b></button></div>
       {filter === 'students' && <button type="button" className="small-button add-student-button" onClick={() => setEditing('new')}><Plus size={15} />新增現有學生</button>}
     </div>
-    {filter === 'pending' ? <div className="panel table-panel"><div className="table-heading"><div><h2>待審核的新生</h2><p>清單先顯示姓名與聯絡方式，點選查看詳情可查看家長填寫的完整資訊。</p></div></div><div className="data-table pending-table"><div className="table-row table-header pending-row"><span>學生姓名</span><span>聯絡方式</span><span>操作</span></div>{pending.map((item) => <div className="table-row pending-row" key={item.id}><span><b>{item.name}</b></span><span>{displayContact(item)}</span><span className="table-actions"><button className="small-button" onClick={() => setReviewing(item)}><Pencil size={14} /> 查看詳情</button></span></div>)}{!pending.length && <div className="empty-inline">目前沒有待審核資料</div>}</div></div> : <div className="student-cards">{students.map((student) => <div className="student-card student-card-clickable" key={student.id} onClick={() => setViewing(student)}><div className="student-card-head"><span className="avatar">{student.name.slice(0, 1)}</span><div><h3>{student.name}</h3><p>{student.school} · {student.grade}</p></div><button type="button" className="small-button" onClick={(event) => { event.stopPropagation(); setViewing(student) }}>查看個資</button></div><div className="student-details"><span><b>地區</b><em className={student.region ? 'region-badge' : 'unassigned'}>{student.region ?? '尚未標記'}</em></span></div></div>)}</div>}{viewing && <StudentViewModal student={viewing} tagOptions={tagOptions} teacherId={teacherId} close={() => setViewing(null)} editProfile={() => { setViewing(null); setEditing(viewing) }} reload={reload} notify={notify} />}{editing && <StudentEditor student={editing === 'new' ? undefined : editing} tagOptions={tagOptions} teacherId={teacherId} close={() => setEditing(null)} reload={reload} notify={notify} />}{reviewing && <RegistrationReviewModal registration={reviewing} teacherId={teacherId} close={() => setReviewing(null)} reload={reload} notify={notify} />}</div>
+    {filter === 'pending' ? <div className="panel table-panel"><div className="table-heading"><div><h2>待審核的新生</h2><p>清單先顯示姓名與聯絡方式，點選查看詳情可查看家長填寫的完整資訊。</p></div></div><div className="data-table pending-table"><div className="table-row table-header pending-row"><span>學生姓名</span><span>聯絡方式</span><span>操作</span></div>{pending.map((item) => <div className="table-row pending-row" key={item.id}><span><b>{item.name}</b></span><span>{displayContact(item)}</span><span className="table-actions"><button className="small-button" onClick={() => setReviewing(item)}><Pencil size={14} /> 查看詳情</button></span></div>)}{!pending.length && <div className="empty-inline">目前沒有待審核資料</div>}</div></div> : <div className="student-cards">{students.map((student) => <div className="student-card student-card-clickable" key={student.id} onClick={() => setViewing(student)}><div className="student-card-head"><span className="avatar">{student.name.slice(0, 1)}</span><div><h3>{student.name}</h3><p>{student.school} · {student.grade}</p></div><button type="button" className="small-button" onClick={(event) => { event.stopPropagation(); setViewing(student) }}>查看個資</button></div><div className="student-details"><span><b>地區</b><em className={student.region ? 'region-badge' : 'unassigned'}>{student.region ?? '尚未標記'}</em></span><span><b>時長</b><em>{formatDurationHours(student.lessonDurationMinutes ?? 60)}</em></span></div></div>)}</div>}{viewing && <StudentViewModal student={viewing} tagOptions={tagOptions} teacherId={teacherId} close={() => setViewing(null)} editProfile={() => { setViewing(null); setEditing(viewing) }} reload={reload} notify={notify} />}{editing && <StudentEditor student={editing === 'new' ? undefined : editing} tagOptions={tagOptions} teacherId={teacherId} close={() => setEditing(null)} reload={reload} notify={notify} />}{reviewing && <RegistrationReviewModal registration={reviewing} teacherId={teacherId} close={() => setReviewing(null)} reload={reload} notify={notify} />}</div>
 }
 
 function StudentViewModal({ student, tagOptions, teacherId, close, editProfile, reload, notify }: { student: Student; tagOptions: string[]; teacherId: string; close: () => void; editProfile: () => void; reload: () => Promise<void>; notify: (message: string) => void }) {
   const [region, setRegion] = useState<Region | null>(student.region)
+  const [durationHours, setDurationHours] = useState(() => String(Number(((student.lessonDurationMinutes ?? 60) / 60).toFixed(2))))
   const [saving, setSaving] = useState(false)
   const regionOptions = Array.from(new Set([...tagOptions, ...(student.region ? [student.region] : [])]))
-  const saveRegion = async () => {
+  const saveQuickSettings = async () => {
+    const lessonDurationMinutes = parseDurationMinutes(durationHours)
+    if (!lessonDurationMinutes) {
+      notify('上課時長請輸入 0.5 到 8 小時，且為 0.25 小時（15 分鐘）的倍數')
+      return
+    }
     setSaving(true)
     try {
-      await updateStudent(student.id, { region }, teacherId)
+      await updateStudent(student.id, { region, lessonDurationMinutes }, teacherId)
       await reload()
       close()
-      notify('學生地區已更新')
+      notify('學生地區與上課時長已更新')
     } catch (error) {
-      notify(error instanceof Error ? error.message : '地區更新失敗')
+      notify(error instanceof Error ? error.message : '更新失敗')
     } finally {
       setSaving(false)
     }
   }
-  return <div className="modal-backdrop"><div className="modal student-view-modal"><button type="button" className="modal-close" onClick={close}><X /></button><div className="student-view-top"><div><div className="eyebrow">STUDENT PROFILE</div><h2>{student.name}</h2></div><button type="button" className="small-button" onClick={editProfile}><Pencil size={14} /> 編輯個資</button></div><div className="review-grid"><div><b>年級</b><span>{student.grade || '—'}</span></div><div><b>學校</b><span>{student.school || '—'}</span></div><div><b>家長聯絡方式</b><span>{displayContact(student)}</span></div><div><b>欲加強科目</b><span>{student.focus || '—'}</span></div><div className="review-note"><b>詳盡地址</b><span>{student.location || '—'}</span></div><div><b>講義安排</b><span>{student.material || '—'}</span></div></div><div className="student-region-editor"><div><b>上課地區</b><small>檢視頁面只能修改地區標示。</small></div><div className="region-choice-grid"><button type="button" className={!region ? 'region-choice selected' : 'region-choice'} onClick={() => setRegion(null)}>尚未標記</button>{regionOptions.map((item) => <button type="button" key={item} className={region === item ? 'region-choice selected' : 'region-choice'} onClick={() => setRegion(item)}>{item}</button>)}</div></div><div className="modal-actions"><button type="button" className="button quiet" onClick={close}>關閉</button><button type="button" className="button primary" disabled={saving} onClick={() => void saveRegion()}>{saving ? '儲存中…' : '儲存地區'}</button></div></div></div>
+  return <div className="modal-backdrop"><div className="modal student-view-modal"><button type="button" className="modal-close" onClick={close}><X /></button><div className="student-view-top"><div><div className="eyebrow">STUDENT PROFILE</div><h2>{student.name}</h2></div><button type="button" className="small-button" onClick={editProfile}><Pencil size={14} /> 編輯個資</button></div><div className="review-grid"><div><b>年級</b><span>{student.grade || '—'}</span></div><div><b>學校</b><span>{student.school || '—'}</span></div><div><b>家長聯絡方式</b><span>{displayContact(student)}</span></div><div><b>欲加強科目</b><span>{student.focus || '—'}</span></div><div className="review-note"><b>詳盡地址</b><span>{student.location || '—'}</span></div><div><b>講義安排</b><span>{student.material || '—'}</span></div></div><div className="student-region-editor"><div><b>上課地區</b><small>家長選課時會依地區自動過濾。</small></div><div className="region-choice-grid"><button type="button" className={!region ? 'region-choice selected' : 'region-choice'} onClick={() => setRegion(null)}>尚未標記</button>{regionOptions.map((item) => <button type="button" key={item} className={region === item ? 'region-choice selected' : 'region-choice'} onClick={() => setRegion(item)}>{item}</button>)}</div></div><div className="student-region-editor"><div><b>上課時長（小時）</b><small>輸入幾點幾小時（例如 1、1.5、2）。</small></div><input className="duration-hours-input" type="number" step="0.25" min="0.5" max="8" value={durationHours} onChange={(event) => setDurationHours(event.target.value)} /></div><div className="modal-actions"><button type="button" className="button quiet" onClick={close}>關閉</button><button type="button" className="button primary" disabled={saving} onClick={() => void saveQuickSettings()}>{saving ? '儲存中…' : '儲存設定'}</button></div></div></div>
 }
 
 function StudentEditor({ student, tagOptions, teacherId, close, reload, notify }: {
@@ -702,6 +787,7 @@ function StudentEditor({ student, tagOptions, teacherId, close, reload, notify }
     value: student?.contactName ?? student?.phone ?? '',
   }))
   const [material, setMaterial] = useState<MaterialPlan>(student?.material ?? '自編')
+  const [durationHours, setDurationHours] = useState(() => String(Number(((student?.lessonDurationMinutes ?? 60) / 60).toFixed(2))))
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
   const regionOptions = Array.from(new Set([...tagOptions, ...(student?.region ? [student.region] : [])]))
@@ -710,14 +796,19 @@ function StudentEditor({ student, tagOptions, teacherId, close, reload, notify }
     event.preventDefault()
     if (saving) return
     const details = filledContact(contact)
+    const lessonDurationMinutes = parseDurationMinutes(durationHours)
     if (!details || ![name, grade, school, focus, location].every((value) => value.trim())) {
       setFormError('請完整填寫學生個資。')
+      return
+    }
+    if (!lessonDurationMinutes) {
+      setFormError('上課時長請輸入 0.5 到 8 小時，且為 0.25 小時（15 分鐘）的倍數，例如 1、1.5、2。')
       return
     }
 
     const profile = {
       name: name.trim(), grade: grade.trim(), school: school.trim(),
-      focus: focus.trim(), location: location.trim(), material, region, ...details,
+      focus: focus.trim(), location: location.trim(), material, region, lessonDurationMinutes, ...details,
     }
     setSaving(true)
     setFormError('')
@@ -765,11 +856,12 @@ function StudentEditor({ student, tagOptions, teacherId, close, reload, notify }
           <ContactFields contact={contact} onChange={setContact} />
           <div className="form-grid two">
             <Field label="講義安排"><select value={material} onChange={(e) => setMaterial(e.target.value as MaterialPlan)}><option>自編</option><option>已有</option><option>購買市售</option></select></Field>
-            <div className="field">
-              <span>上課地區</span>
-              <div className="region-choice-grid" role="group" aria-label="上課地區">
-                {[null, ...regionOptions].map((option) => <button type="button" key={option ?? ''} className={region === option ? 'region-choice selected' : 'region-choice'} aria-pressed={region === option} onClick={() => setRegion(option)}>{option ?? '尚未標記'}</button>)}
-              </div>
+            <Field label="上課時長（小時）" required><input type="number" step="0.25" min="0.5" max="8" required value={durationHours} onChange={(e) => setDurationHours(e.target.value)} /></Field>
+          </div>
+          <div className="field">
+            <span>上課地區</span>
+            <div className="region-choice-grid" role="group" aria-label="上課地區">
+              {[null, ...regionOptions].map((option) => <button type="button" key={option ?? ''} className={region === option ? 'region-choice selected' : 'region-choice'} aria-pressed={region === option} onClick={() => setRegion(option)}>{option ?? '尚未標記'}</button>)}
             </div>
           </div>
           <small className="field-hint">可先建檔，標記上課地區後家長才能選課。</small>
@@ -846,7 +938,7 @@ function ScheduleTabV2({ slots, students, regionOptions, teacherId, bookingClose
     if (!slot.open) { notify('請先開放這個空堂時段'); return }
     setAction({ type: 'add-student', slot, gap })
   }
-  const save = async () => { if (toMinutes(start) >= toMinutes(end)) { notify('結束時間必須晚於開始時間'); return } try { await addSlot({ weekday, start, end, presetRegion: region, open: true, note }, teacherId); setAdding(false); await reload(); notify('已新增固定時段') } catch (error) { notify(error instanceof Error ? error.message : '新增失敗') } }
+  const save = async () => { if (toMinutes(start) >= toMinutes(end)) { notify('結束時間必須晚於開始時間'); return } try { await addSlot({ weekday, start, end, presetRegion: region, minDurationMinutes: null, open: true, note }, teacherId); setAdding(false); await reload(); notify('已新增固定時段') } catch (error) { notify(error instanceof Error ? error.message : '新增失敗') } }
   const cancel = async (booking: Booking) => { if (!window.confirm(`確定要取消 ${booking.studentName} 的預約嗎？\n${booking.start}–${booking.end}`)) return; try { await cancelBooking(booking.id, teacherId); setAction(null); await reload(); notify('預約已取消，空檔已重新開放') } catch (error) { notify(error instanceof Error ? error.message : '取消失敗') } }
   const clearSchedule = async () => {
     if (!slots.length) { notify('目前沒有可刪除的課表'); return }
@@ -963,7 +1055,7 @@ function ExistingStudentBookingModal({ slot, gap, students, teacherId, close, re
   </div>
 }
 
-type AvailabilityDraft = { id?: string; weekday: Weekday; period: 'morning' | 'afternoon'; start: string; end: string; region: Region | null; note: string; enabled: boolean }
+type AvailabilityDraft = { id?: string; weekday: Weekday; period: 'morning' | 'afternoon'; start: string; end: string; region: Region | null; minDurationMinutes?: number | null; note: string; enabled: boolean }
 
 function AvailabilityRowsLegacy({ slots, regionOptions, teacherId, reload, notify }: { slots: AvailabilitySlot[]; regionOptions: string[]; teacherId: string; reload: () => Promise<void>; notify: (message: string) => void }) {
   const [rows, setRows] = useState<AvailabilityDraft[]>([])
@@ -993,9 +1085,9 @@ function AvailabilityRowsLegacy({ slots, regionOptions, teacherId, reload, notif
 function AvailabilityRows({ slots, regionOptions, teacherId, reload, notify }: { slots: AvailabilitySlot[]; regionOptions: string[]; teacherId: string; reload: () => Promise<void>; notify: (message: string) => void }) {
   const [rows, setRows] = useState<AvailabilityDraft[]>([])
   const [saving, setSaving] = useState(false)
-  useEffect(() => { setRows(slots.map((slot) => ({ id: slot.id, weekday: slot.weekday, period: toMinutes(slot.start) < 720 ? 'morning' : 'afternoon', start: slot.start, end: slot.end, region: slot.presetRegion, note: slot.note, enabled: true }))) }, [slots])
+  useEffect(() => { setRows(slots.map((slot) => ({ id: slot.id, weekday: slot.weekday, period: toMinutes(slot.start) < 720 ? 'morning' : 'afternoon', start: slot.start, end: slot.end, region: slot.presetRegion, minDurationMinutes: slot.minDurationMinutes ?? null, note: slot.note, enabled: true }))) }, [slots])
   const updateRow = (index: number, patch: Partial<AvailabilityDraft>) => setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
-  const addRow = (weekday: Weekday, afternoon: boolean) => setRows((current) => [...current, { weekday, period: afternoon ? 'afternoon' : 'morning', start: afternoon ? '13:00' : '09:00', end: afternoon ? '17:00' : '12:00', region: null, note: '', enabled: true }])
+  const addRow = (weekday: Weekday, afternoon: boolean) => setRows((current) => [...current, { weekday, period: afternoon ? 'afternoon' : 'morning', start: afternoon ? '13:00' : '09:00', end: afternoon ? '17:00' : '12:00', region: null, minDurationMinutes: null, note: '', enabled: true }])
   const saveRows = async () => {
     const active = rows.filter((row) => row.enabled)
     if (active.some((row) => toMinutes(row.start) >= toMinutes(row.end))) { notify('每個空堂的結束時間必須晚於開始時間'); return }
@@ -1003,12 +1095,16 @@ function AvailabilityRows({ slots, regionOptions, teacherId, reload, notify }: {
     if (new Set(periods).size !== periods.length) { notify('每個星期只能設定一個上午與一個下午時段'); return }
     setSaving(true)
     try {
-      for (const row of active) row.id ? await updateSlot(row.id, { weekday: row.weekday, start: row.start, end: row.end, presetRegion: row.region, open: true, note: row.note }, teacherId) : await addSlot({ weekday: row.weekday, start: row.start, end: row.end, presetRegion: row.region, open: true, note: row.note }, teacherId)
+      for (const row of active) {
+        const minDurationMinutes = isWeekend(row.weekday) ? row.minDurationMinutes : null
+        if (row.id) await updateSlot(row.id, { weekday: row.weekday, start: row.start, end: row.end, presetRegion: row.region, minDurationMinutes, open: true, note: row.note }, teacherId)
+        else await addSlot({ weekday: row.weekday, start: row.start, end: row.end, presetRegion: row.region, minDurationMinutes, open: true, note: row.note }, teacherId)
+      }
       for (const row of rows.filter((item) => !item.enabled && item.id)) { const original = slots.find((slot) => slot.id === row.id); if (!original?.bookings.length) await deleteSlot(row.id!, teacherId) }
       await reload(); notify('空堂設定已同步')
     } catch (error) { notify(error instanceof Error ? error.message : '空堂設定儲存失敗') } finally { setSaving(false) }
   }
-  return <div className="availability-rows"><div className="availability-rows-head"><div><b>每週可授課時間</b><small>每個星期最多一個上午與一個下午；同步後才會建立或更新課表時段。</small></div><button className="button primary" onClick={() => void saveRows()} disabled={saving}>{saving ? '同步中…' : '同步空堂'}</button></div>{(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => { const weekday = Number(value) as Weekday; const dayRows = rows.map((row, index) => ({ row, index })).filter(({ row }) => row.weekday === weekday); const hasMorning = dayRows.some(({ row }) => row.enabled && row.period === 'morning'); const hasAfternoon = dayRows.some(({ row }) => row.enabled && row.period === 'afternoon'); return <div className="availability-day" key={value}><div className="availability-day-title"><b>{label}</b><div><button type="button" className="availability-add" disabled={hasMorning} onClick={() => addRow(weekday, false)}>＋上午</button><button type="button" className="availability-add" disabled={hasAfternoon} onClick={() => addRow(weekday, true)}>＋下午</button></div></div>{dayRows.length === 0 && <p className="availability-none">尚未設定空堂</p>}{dayRows.map(({ row, index }) => { const periodEnd = row.period === 'morning' ? 720 : 24 * 60; const periodOptions = timeOptions.filter((time) => toMinutes(time) >= (row.period === 'morning' ? 0 : 720) && toMinutes(time) <= periodEnd - 15); const endOptions = timeOptions.filter((time) => toMinutes(time) > toMinutes(row.start) && toMinutes(time) <= periodEnd); return <div className={`availability-row ${row.period} ${row.enabled ? '' : 'disabled'}`} key={row.id ?? `new-${index}`}><label className="availability-check"><input type="checkbox" checked={row.enabled} onChange={(event) => updateRow(index, { enabled: event.target.checked })} /><span /></label><TimePicker value={row.start} options={periodOptions} disabled={!row.enabled} onChange={(value) => updateRow(index, { start: value, end: toMinutes(value) >= toMinutes(row.end) ? (timeOptions.find((item) => toMinutes(item) > toMinutes(value) && toMinutes(item) <= periodEnd) ?? row.end) : row.end })} /><span>～</span><TimePicker value={row.end} options={endOptions} disabled={!row.enabled} onChange={(value) => updateRow(index, { end: value })} /><select className="availability-region" value={row.region ?? ''} disabled={!row.enabled} onChange={(event) => updateRow(index, { region: event.target.value || null })}><option value="">不指定地區</option>{regionOptions.map((item) => <option key={item}>{item}</option>)}</select></div>})}</div>})}</div>
+  return <div className="availability-rows"><div className="availability-rows-head"><div><b>每週可授課時間</b><small>每個星期最多一個上午與一個下午；同步後才會建立或更新課表時段。</small></div><button className="button primary" onClick={() => void saveRows()} disabled={saving}>{saving ? '同步中…' : '同步空堂'}</button></div>{(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => { const weekday = Number(value) as Weekday; const dayRows = rows.map((row, index) => ({ row, index })).filter(({ row }) => row.weekday === weekday); const hasMorning = dayRows.some(({ row }) => row.enabled && row.period === 'morning'); const hasAfternoon = dayRows.some(({ row }) => row.enabled && row.period === 'afternoon'); return <div className="availability-day" key={value}><div className="availability-day-title"><b>{label}</b><div><button type="button" className="availability-add" disabled={hasMorning} onClick={() => addRow(weekday, false)}>＋上午</button><button type="button" className="availability-add" disabled={hasAfternoon} onClick={() => addRow(weekday, true)}>＋下午</button></div></div>{dayRows.length === 0 && <p className="availability-none">尚未設定空堂</p>}{dayRows.map(({ row, index }) => { const periodEnd = row.period === 'morning' ? 720 : 24 * 60; const periodOptions = timeOptions.filter((time) => toMinutes(time) >= (row.period === 'morning' ? 0 : 720) && toMinutes(time) <= periodEnd - 15); const endOptions = timeOptions.filter((time) => toMinutes(time) > toMinutes(row.start) && toMinutes(time) <= periodEnd); return <div className={`availability-row ${row.period} ${row.enabled ? '' : 'disabled'}`} key={row.id ?? `new-${index}`}><label className="availability-check"><input type="checkbox" checked={row.enabled} onChange={(event) => updateRow(index, { enabled: event.target.checked })} /><span /></label><TimePicker value={row.start} options={periodOptions} disabled={!row.enabled} onChange={(value) => updateRow(index, { start: value, end: toMinutes(value) >= toMinutes(row.end) ? (timeOptions.find((item) => toMinutes(item) > toMinutes(value) && toMinutes(item) <= periodEnd) ?? row.end) : row.end })} /><span>～</span><TimePicker value={row.end} options={endOptions} disabled={!row.enabled} onChange={(value) => updateRow(index, { end: value })} /><select className="availability-region" value={row.region ?? ''} disabled={!row.enabled} onChange={(event) => updateRow(index, { region: event.target.value || null })}><option value="">不指定地區</option>{regionOptions.map((item) => <option key={item}>{item}</option>)}</select>{isWeekend(weekday) && <label className="weekend-duration-toggle"><input type="checkbox" checked={row.minDurationMinutes === 90} disabled={!row.enabled} onChange={(event) => updateRow(index, { minDurationMinutes: event.target.checked ? 90 : null })} /><span>只開放 1.5 小時以上</span></label>}</div>})}</div>})}</div>
 }
 
 function SlotEditorModal({ slot, regionOptions, teacherId, close, reload, notify }: { slot: AvailabilitySlot; regionOptions: string[]; teacherId: string; close: () => void; reload: () => Promise<void>; notify: (message: string) => void }) {
@@ -1016,10 +1112,11 @@ function SlotEditorModal({ slot, regionOptions, teacherId, close, reload, notify
   const [start, setStart] = useState(slot.start)
   const [end, setEnd] = useState(slot.end)
   const [region, setRegion] = useState<Region | null>(slot.presetRegion)
+  const [minDurationMinutes, setMinDurationMinutes] = useState<number | null>(slot.minDurationMinutes ?? null)
   const [note, setNote] = useState(slot.note)
-  const save = async () => { if (toMinutes(start) >= toMinutes(end)) { notify('結束時間必須晚於開始時間'); return } try { await updateSlot(slot.id, { weekday, start, end, presetRegion: region, open: true, note }, teacherId); await reload(); close(); notify('固定時段已更新') } catch (error) { notify(error instanceof Error ? error.message : '更新失敗') } }
+  const save = async () => { if (toMinutes(start) >= toMinutes(end)) { notify('結束時間必須晚於開始時間'); return } try { await updateSlot(slot.id, { weekday, start, end, presetRegion: region, minDurationMinutes: isWeekend(weekday) ? minDurationMinutes : null, open: true, note }, teacherId); await reload(); close(); notify('固定時段已更新') } catch (error) { notify(error instanceof Error ? error.message : '更新失敗') } }
   const remove = async () => { if (!window.confirm(`確定要刪除${weekdayLabels[slot.weekday]} ${slot.start}–${slot.end}嗎？相關預約也會刪除。`)) return; try { await deleteSlot(slot.id, teacherId); await reload(); close(); notify('固定時段已刪除') } catch (error) { notify(error instanceof Error ? error.message : '刪除失敗') } }
-  return <div className="modal-backdrop"><div className="modal"><button className="modal-close" onClick={close}><X /></button><div className="eyebrow">EDIT SLOT</div><h2>編輯固定時段</h2><div className="form-grid two"><Field label="星期"><select value={weekday} onChange={(e) => setWeekday(Number(e.target.value) as Weekday)}>{(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></Field><Field label="上課地區"><select value={region ?? ''} onChange={(e) => setRegion((e.target.value || null) as Region | null)}><option value="">不指定</option>{regionOptions.map((item) => <option key={item}>{item}</option>)}</select></Field></div><div className="form-grid two"><Field label="開始"><TimePicker value={start} onChange={setStart} /></Field><Field label="結束"><TimePicker value={end} options={timeOptions.filter((time) => toMinutes(time) > toMinutes(start))} onChange={setEnd} /></Field></div><Field label="公開備註"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="選填" /></Field><div className="modal-actions"><button className="text-button danger delete-action" onClick={remove}><Trash2 size={15} /> 刪除時段</button><button className="button quiet" onClick={close}>取消</button><button className="button primary" onClick={save}>儲存修改</button></div></div></div>
+  return <div className="modal-backdrop"><div className="modal"><button className="modal-close" onClick={close}><X /></button><div className="eyebrow">EDIT SLOT</div><h2>編輯固定時段</h2><div className="form-grid two"><Field label="星期"><select value={weekday} onChange={(e) => { const next = Number(e.target.value) as Weekday; setWeekday(next); if (!isWeekend(next)) setMinDurationMinutes(null) }}>{(Object.entries(weekdayLabels) as Array<[string, string]>).map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></Field><Field label="上課地區"><select value={region ?? ''} onChange={(e) => setRegion((e.target.value || null) as Region | null)}><option value="">不指定</option>{regionOptions.map((item) => <option key={item}>{item}</option>)}</select></Field></div><div className="form-grid two"><Field label="開始"><TimePicker value={start} onChange={setStart} /></Field><Field label="結束"><TimePicker value={end} options={timeOptions.filter((time) => toMinutes(time) > toMinutes(start))} onChange={setEnd} /></Field></div>{isWeekend(weekday) && <label className="slot-open-toggle"><input type="checkbox" checked={minDurationMinutes === 90} onChange={(e) => setMinDurationMinutes(e.target.checked ? 90 : null)} /><span>只開放 1.5 小時以上學生預約</span></label>}<Field label="公開備註"><input value={note} onChange={(e) => setNote(e.target.value)} placeholder="選填" /></Field><div className="modal-actions"><button className="text-button danger delete-action" onClick={remove}><Trash2 size={15} /> 刪除時段</button><button className="button quiet" onClick={close}>取消</button><button className="button primary" onClick={save}>儲存修改</button></div></div></div>
 }
 
 function BookingActionModalLegacy({ booking, slot, teacherId, close, cancel, reload, notify }: { booking: Booking; slot: AvailabilitySlot; teacherId: string; close: () => void; cancel: (booking: Booking) => Promise<void>; reload: () => Promise<void>; notify: (message: string) => void }) {

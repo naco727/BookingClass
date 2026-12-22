@@ -37,12 +37,13 @@ export type Student = ContactDetails & {
   location: string
   material: MaterialPlan
   region: Region | null
+  lessonDurationMinutes: number
   tags: string[]
   active: boolean
   createdAt: string
 }
 
-export type StudentProfileInput = Pick<Student, 'name' | 'grade' | 'school' | 'focus' | 'location' | 'material' | 'region'> & ContactDetails
+export type StudentProfileInput = Pick<Student, 'name' | 'grade' | 'school' | 'focus' | 'location' | 'material' | 'region' | 'lessonDurationMinutes'> & ContactDetails
 
 export type Booking = {
   id: string
@@ -73,6 +74,7 @@ export type AvailabilitySlot = {
   end: string
   presetRegion: Region | null
   dynamicRegion: Region | null
+  minDurationMinutes?: number | null
   open: boolean
   note: string
   bookings: Booking[]
@@ -88,6 +90,7 @@ export type PublicStudent = {
   id: string
   name: string
   region: Region
+  lessonDurationMinutes: number
 }
 
 export type StudentLookupResult = {

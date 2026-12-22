@@ -45,34 +45,57 @@ function attachBookings(slot: AvailabilitySlot): AvailabilitySlot {
   return { ...slot, dynamicRegion: slot.presetRegion ? null : bookings.find((booking) => booking.locksRegion !== false)?.region ?? null, bookings }
 }
 
-function availableSegments(slot: AvailabilitySlot, studentRegion?: Region): PublicAvailability | null {
-  const hydrated = attachBookings(slot)
-  const effectiveRegion = hydrated.presetRegion ?? hydrated.dynamicRegion
-  if (!hydrated.open || (effectiveRegion && studentRegion && effectiveRegion !== studentRegion)) return null
-  const occupied = hydrated.bookings.map((booking) => ({ start: toMinutes(booking.start), end: toMinutes(booking.end) })).sort((a, b) => a.start - b.start)
+const COMMUTE_BUFFER_MINUTES = 15
+
+function computeFreeSegments(slot: AvailabilitySlot, commuteBufferMinutes: number, minGapMinutes: number, strictMinInclusive = false): Array<{ start: string; end: string }> {
+  const slotStart = toMinutes(slot.start)
+  const slotEnd = toMinutes(slot.end)
+  const occupied = slot.bookings
+    .map((booking) => ({
+      start: Math.max(slotStart, toMinutes(booking.start) - commuteBufferMinutes),
+      end: Math.min(slotEnd, toMinutes(booking.end) + commuteBufferMinutes),
+    }))
+    .sort((a, b) => a.start - b.start)
   const segments: Array<{ start: string; end: string }> = []
-  let cursor = toMinutes(hydrated.start)
-  const end = toMinutes(hydrated.end)
+  let cursor = slotStart
   for (const range of occupied) {
     if (range.start > cursor) segments.push({ start: fromMinutes(cursor), end: fromMinutes(range.start) })
     cursor = Math.max(cursor, range.end)
   }
-  if (cursor < end) segments.push({ start: fromMinutes(cursor), end: fromMinutes(end) })
-  const bookableSegments = segments.filter((segment) => toMinutes(segment.end) - toMinutes(segment.start) > 30)
+  if (cursor < slotEnd) segments.push({ start: fromMinutes(cursor), end: fromMinutes(slotEnd) })
+  return segments.filter((segment) => {
+    const length = toMinutes(segment.end) - toMinutes(segment.start)
+    return strictMinInclusive ? length >= minGapMinutes : length > minGapMinutes
+  })
+}
+
+function availableSegments(slot: AvailabilitySlot, studentRegion?: Region, studentDurationMinutes?: number): PublicAvailability | null {
+  const hydrated = attachBookings(slot)
+  const effectiveRegion = hydrated.presetRegion ?? hydrated.dynamicRegion
+  if (!hydrated.open || (effectiveRegion && studentRegion && effectiveRegion !== studentRegion)) return null
+  if (studentDurationMinutes !== undefined && hydrated.minDurationMinutes != null && studentDurationMinutes < hydrated.minDurationMinutes) return null
+  const bookableSegments = studentDurationMinutes !== undefined
+    ? computeFreeSegments(hydrated, COMMUTE_BUFFER_MINUTES, studentDurationMinutes, true)
+    : computeFreeSegments(hydrated, COMMUTE_BUFFER_MINUTES, 30, false)
   const { bookings: _privateBookings, ...safeSlot } = hydrated
   return { ...safeSlot, segments: bookableSegments, effectiveRegion }
 }
 
-const publicStudent = (student: Student): PublicStudent => ({ id: student.id, name: student.name, region: student.region! })
+const publicStudent = (student: Student): PublicStudent => ({
+  id: student.id,
+  name: student.name,
+  region: student.region!,
+  lessonDurationMinutes: student.lessonDurationMinutes ?? 60,
+})
 const normalizeContact = (row: any) => ({
   phone: row.phone ?? null,
   contactMethod: row.contactMethod ?? row.contact_method ?? 'phone',
   contactName: row.contactName ?? row.contact_name ?? null,
 })
 const normalizeRegistration = (row: any): Registration => ({ ...row, ...normalizeContact(row), teacherId: row.teacherId ?? row.teacher_id, createdAt: row.createdAt ?? row.created_at })
-const normalizeStudent = (row: any): Student => ({ ...row, ...normalizeContact(row), teacherId: row.teacherId ?? row.teacher_id, createdAt: row.createdAt ?? row.created_at, registrationId: row.registrationId ?? row.registration_id, tags: row.tags ?? [] })
+const normalizeStudent = (row: any): Student => ({ ...row, ...normalizeContact(row), lessonDurationMinutes: row.lessonDurationMinutes ?? row.lesson_duration_minutes ?? 60, teacherId: row.teacherId ?? row.teacher_id, createdAt: row.createdAt ?? row.created_at, registrationId: row.registrationId ?? row.registration_id, tags: row.tags ?? [] })
 const normalizeBooking = (row: any): Booking => ({ ...row, locksRegion: row.locksRegion ?? row.locks_region ?? true, teacherId: row.teacherId ?? row.teacher_id, slotId: row.slotId ?? row.slot_id, studentId: row.studentId ?? row.student_id, start: row.start ?? row.start_time?.slice(0, 5), end: row.end ?? row.end_time?.slice(0, 5), studentName: row.studentName ?? row.students?.name ?? '', studentGrade: row.studentGrade ?? row.students?.grade, studentSchool: row.studentSchool ?? row.students?.school, studentFocus: row.studentFocus ?? row.students?.focus, studentLocation: row.studentLocation ?? row.students?.location, studentPhone: row.studentPhone ?? row.students?.phone, studentContactMethod: row.studentContactMethod ?? row.students?.contact_method, studentContactName: row.studentContactName ?? row.students?.contact_name })
-const normalizeSlot = (row: any): AvailabilitySlot => ({ ...row, teacherId: row.teacherId ?? row.teacher_id, weekday: row.weekday ?? row.day_of_week, start: row.start ?? row.start_time?.slice(0, 5), end: row.end ?? row.end_time?.slice(0, 5), presetRegion: row.presetRegion ?? row.preset_region ?? null, dynamicRegion: row.dynamicRegion ?? row.bookings?.find((item: any) => item.status === 'confirmed' && (item.locksRegion ?? item.locks_region ?? true))?.region ?? null, bookings: (row.bookings ?? []).filter((item: any) => item.status === 'confirmed').map(normalizeBooking) })
+const normalizeSlot = (row: any): AvailabilitySlot => ({ ...row, teacherId: row.teacherId ?? row.teacher_id, weekday: row.weekday ?? row.day_of_week, start: row.start ?? row.start_time?.slice(0, 5), end: row.end ?? row.end_time?.slice(0, 5), presetRegion: row.presetRegion ?? row.preset_region ?? null, minDurationMinutes: row.minDurationMinutes ?? row.min_duration_minutes ?? null, dynamicRegion: row.dynamicRegion ?? row.bookings?.find((item: any) => item.status === 'confirmed' && (item.locksRegion ?? item.locks_region ?? true))?.region ?? null, bookings: (row.bookings ?? []).filter((item: any) => item.status === 'confirmed').map(normalizeBooking) })
 const normalizeSettings = (row: any): Settings => ({ teacherId: row.teacherId ?? row.teacher_id, bookingOpen: row.bookingOpen ?? row.booking_open, bookingClose: row.bookingClose ?? row.booking_close, tagOptions: row.tagOptions ?? row.tag_options ?? [] })
 
 export async function getPublicTeacher(slug: string): Promise<TeacherProfile | null> {
@@ -143,7 +166,7 @@ export async function approveRegistration(id: string, teacherId: string): Promis
   const registration = db.registrations.find((item) => item.id === id && item.teacherId === teacherId)
   if (!registration) throw new Error('找不到這筆登記')
   registration.status = 'approved'
-  const student: Student = { id: `stu-${Date.now()}`, teacherId, registrationId: registration.id, name: registration.name, grade: registration.grade, school: registration.school, focus: registration.focus, location: registration.location, phone: registration.phone, contactMethod: registration.contactMethod, contactName: registration.contactName, material: registration.material, region: null, tags: [], active: true, createdAt: new Date().toISOString() }
+  const student: Student = { id: `stu-${Date.now()}`, teacherId, registrationId: registration.id, name: registration.name, grade: registration.grade, school: registration.school, focus: registration.focus, location: registration.location, phone: registration.phone, contactMethod: registration.contactMethod, contactName: registration.contactName, material: registration.material, region: null, lessonDurationMinutes: 60, tags: [], active: true, createdAt: new Date().toISOString() }
   db.students.unshift(student)
   persistMock()
   return clone(student)
@@ -172,6 +195,7 @@ export async function teacherAddStudent(profile: StudentProfileInput, teacherId:
       p_region: profile.region,
       p_contact_method: profile.contactMethod ?? 'phone',
       p_contact_name: profile.contactName ?? null,
+      p_lesson_duration_minutes: profile.lessonDurationMinutes ?? 60,
     })
     if (error?.code === '42501') throw new Error('僅限啟用的老師帳號新增學生，請確認登入狀態。')
     if (error?.message === 'invalid_student_region') throw new Error('這個地點標籤已無法使用，請更新後重新選擇。')
@@ -205,6 +229,7 @@ export async function updateStudent(id: string, patch: Partial<Student>, teacher
       ...(studentPatch.contactName !== undefined ? { contact_name: studentPatch.contactName } : {}),
       ...(studentPatch.material !== undefined ? { material: studentPatch.material } : {}),
       ...(studentPatch.region !== undefined ? { region: studentPatch.region } : {}),
+      ...(studentPatch.lessonDurationMinutes !== undefined ? { lesson_duration_minutes: studentPatch.lessonDurationMinutes } : {}),
     }
     const { data, error } = await supabase.from('students').update(dbPatch).eq('id', id).eq('teacher_id', teacherId).select('*').single()
     if (error) throw error
@@ -225,11 +250,16 @@ export async function lookupStudents(name: string, teacherId: string, contactCon
       p_contact_confirmation: contactConfirmation ?? null,
     })
     if (error) throw error
-    const rows = (data ?? []) as Array<PublicStudent | { needs_contact: true }>
+    const rows = (data ?? []) as Array<{ id?: string; name?: string; region?: string; lesson_duration_minutes?: number; lessonDurationMinutes?: number; needs_contact?: boolean }>
     return {
-      students: rows.filter((row): row is PublicStudent => 'id' in row && Boolean(row.id))
-        .map(({ id, name, region }) => ({ id, name, region })),
-      needsContact: rows.some((row) => 'needs_contact' in row && row.needs_contact),
+      students: rows.filter((row): row is { id: string; name: string; region: string; lesson_duration_minutes?: number; lessonDurationMinutes?: number } => Boolean(row.id))
+        .map((row) => ({
+          id: row.id,
+          name: row.name ?? '',
+          region: row.region ?? '',
+          lessonDurationMinutes: row.lessonDurationMinutes ?? row.lesson_duration_minutes ?? 60,
+        })),
+      needsContact: rows.some((row) => row.needs_contact),
     }
   }
   const candidates = db.students.filter((student) => student.teacherId === teacherId && student.active && student.region && student.name.trim() === name.trim())
@@ -252,7 +282,8 @@ export async function getParentAvailability(studentId: string, teacherId: string
   const now = Date.now()
   const settings = db.settings[teacherId]
   if (!settings || now < Date.parse(settings.bookingOpen) || now > Date.parse(settings.bookingClose)) return []
-  return db.slots.filter((slot) => slot.teacherId === teacherId).map((slot) => availableSegments(slot, studentRegion)).filter((slot): slot is PublicAvailability => Boolean(slot && slot.segments.length))
+  const studentDuration = student.lessonDurationMinutes ?? 60
+  return db.slots.filter((slot) => slot.teacherId === teacherId).map((slot) => availableSegments(slot, studentRegion, studentDuration)).filter((slot): slot is PublicAvailability => Boolean(slot && slot.segments.length))
 }
 
 export async function getTeacherAvailability(teacherId: string): Promise<PublicAvailability[]> {
@@ -282,13 +313,20 @@ export async function bookSelections(studentId: string, selections: BookingSelec
   }
   const student = db.students.find((item) => item.id === studentId && item.teacherId === teacherId)
   if (!student?.region) throw new Error('學生尚未完成地區建檔')
+  const studentDuration = student.lessonDurationMinutes ?? 60
   const created: Booking[] = []
   const rejected: BookingSelection[] = []
   for (const selection of selections) {
     const slot = db.slots.find((item) => item.id === selection.slotId && item.teacherId === teacherId)
     if (!slot) { rejected.push(selection); continue }
-    const publicView = availableSegments(slot, student.region)
-    const valid = publicView?.segments.some((segment) => within(selection.start, segment.start, segment.end) && within(selection.end, segment.start, segment.end) && toMinutes(selection.start) < toMinutes(selection.end))
+    const publicView = availableSegments(slot, student.region, studentDuration)
+    const startMin = toMinutes(selection.start)
+    const endMin = toMinutes(selection.end)
+    const valid = endMin - startMin === studentDuration && publicView?.segments.some((segment) =>
+      within(selection.start, segment.start, segment.end)
+      && within(selection.end, segment.start, segment.end)
+      && (startMin === toMinutes(segment.start) || endMin === toMinutes(segment.end)),
+    )
     if (!valid) { rejected.push(selection); continue }
     const booking: Booking = { id: `book-${Date.now()}-${Math.random().toString(16).slice(2)}`, teacherId, slotId: slot.id, studentId, studentName: student.name, region: student.region, start: selection.start, end: selection.end, createdAt: new Date().toISOString(), status: 'confirmed' }
     db.bookings.push(booking)
@@ -309,19 +347,19 @@ export async function listSlots(teacherId: string): Promise<AvailabilitySlot[]> 
 
 export async function addSlot(input: Omit<AvailabilitySlot, 'id' | 'teacherId' | 'dynamicRegion' | 'bookings'>, teacherId: string): Promise<AvailabilitySlot> {
   if (supabase) {
-    const { data, error } = await supabase.from('availability_slots').insert({ teacher_id: teacherId, weekday: input.weekday, start_time: input.start, end_time: input.end, preset_region: input.presetRegion, open: input.open, note: input.note }).select('*').single()
+    const { data, error } = await supabase.from('availability_slots').insert({ teacher_id: teacherId, weekday: input.weekday, start_time: input.start, end_time: input.end, preset_region: input.presetRegion, min_duration_minutes: input.minDurationMinutes ?? null, open: input.open, note: input.note }).select('*').single()
     if (error) throw error
     return normalizeSlot(data)
   }
-  const row: AvailabilitySlot = { ...input, teacherId, id: `slot-${Date.now()}`, dynamicRegion: null, bookings: [] }
+  const row: AvailabilitySlot = { ...input, minDurationMinutes: input.minDurationMinutes ?? null, teacherId, id: `slot-${Date.now()}`, dynamicRegion: null, bookings: [] }
   db.slots.push(row)
   persistMock()
   return clone(row)
 }
 
-export async function updateSlot(id: string, patch: Pick<AvailabilitySlot, 'weekday' | 'start' | 'end' | 'presetRegion' | 'open' | 'note'>, teacherId: string): Promise<AvailabilitySlot> {
+export async function updateSlot(id: string, patch: Pick<AvailabilitySlot, 'weekday' | 'start' | 'end' | 'presetRegion' | 'minDurationMinutes' | 'open' | 'note'>, teacherId: string): Promise<AvailabilitySlot> {
   if (supabase) {
-    const { data, error } = await supabase.from('availability_slots').update({ weekday: patch.weekday, start_time: patch.start, end_time: patch.end, preset_region: patch.presetRegion, open: patch.open, note: patch.note }).eq('id', id).eq('teacher_id', teacherId).select('*').single()
+    const { data, error } = await supabase.from('availability_slots').update({ weekday: patch.weekday, start_time: patch.start, end_time: patch.end, preset_region: patch.presetRegion, min_duration_minutes: patch.minDurationMinutes ?? null, open: patch.open, note: patch.note }).eq('id', id).eq('teacher_id', teacherId).select('*').single()
     if (error) throw error
     return normalizeSlot(data)
   }
@@ -391,7 +429,7 @@ export async function teacherCreateBooking(input: TeacherBookingInput, teacherId
   if (toMinutes(input.start) >= toMinutes(input.end) || toMinutes(input.start) < toMinutes(slot.start) || toMinutes(input.end) > toMinutes(slot.end)) throw new Error('新增學生時間不在固定時段內')
   const conflict = db.bookings.some((item) => item.teacherId === teacherId && item.slotId === input.slotId && item.status === 'confirmed' && toMinutes(input.start) < toMinutes(item.end) && toMinutes(input.end) > toMinutes(item.start))
   if (conflict) throw new Error('這段時間已經有預約')
-  const student: Student = { id: `stu-${Date.now()}`, teacherId, name: input.name.trim(), grade: input.grade.trim(), school: input.school.trim(), focus: input.focus.trim(), location: input.location.trim(), phone: input.phone.trim(), material: input.material, region: input.region.trim(), tags: [], active: true, createdAt: new Date().toISOString() }
+  const student: Student = { id: `stu-${Date.now()}`, teacherId, name: input.name.trim(), grade: input.grade.trim(), school: input.school.trim(), focus: input.focus.trim(), location: input.location.trim(), phone: input.phone.trim(), material: input.material, region: input.region.trim(), lessonDurationMinutes: 60, tags: [], active: true, createdAt: new Date().toISOString() }
   const booking: Booking = { id: `book-${Date.now()}-${Math.random().toString(16).slice(2)}`, teacherId, slotId: input.slotId, studentId: student.id, studentName: student.name, region: input.region.trim(), start: input.start, end: input.end, createdAt: new Date().toISOString(), status: 'confirmed', studentGrade: student.grade, studentSchool: student.school, studentFocus: student.focus, studentLocation: student.location, studentPhone: student.phone }
   booking.locksRegion = false
   db.students.unshift(student); db.bookings.push(booking); persistMock(); return clone(booking)
@@ -408,8 +446,8 @@ export async function teacherBookExistingStudent(studentId: string, slotId: stri
   const settings = db.settings[teacherId]
   if (settings && Date.now() <= Date.parse(settings.bookingClose)) throw new Error('booking_still_open')
   if (!student || !slot) throw new Error('只能選擇這位老師的正式學生')
-  const publicView = availableSegments(slot)
-  if (!publicView?.segments.some((segment) => within(start, segment.start, segment.end) && within(end, segment.start, segment.end) && toMinutes(start) < toMinutes(end))) throw new Error('這段時間目前不可預約，請重新選擇最新空檔')
+  const unbufferedSegments = computeFreeSegments(attachBookings(slot), 0, 30, false)
+  if (!unbufferedSegments.some((segment) => within(start, segment.start, segment.end) && within(end, segment.start, segment.end) && toMinutes(start) < toMinutes(end))) throw new Error('這段時間目前不可預約，請重新選擇最新空檔')
   const booking: Booking = { id: `book-${Date.now()}-${Math.random().toString(16).slice(2)}`, teacherId, slotId, studentId, studentName: student.name, region: student.region, start, end, createdAt: new Date().toISOString(), status: 'confirmed', studentGrade: student.grade, studentSchool: student.school, studentFocus: student.focus, studentLocation: student.location, studentPhone: student.phone }
   booking.locksRegion = false
   db.bookings.push(booking); persistMock(); return clone(booking)
