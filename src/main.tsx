@@ -592,9 +592,9 @@ function BookableSlot({ slot, durationMinutes, selection, onChange }: { slot: Pu
     const segEnd = toMinutes(segment.end)
     if (segEnd - segStart < durationMinutes) return []
     const frontEnd = fromMinutes(segStart + durationMinutes)
-    const items = [{ start: segment.start, end: frontEnd, tag: segEnd - segStart === durationMinutes ? '剛好吻合' : '靠前排' }]
+    const items = [{ start: segment.start, end: frontEnd }]
     if (segEnd - segStart > durationMinutes) {
-      items.push({ start: fromMinutes(segEnd - durationMinutes), end: segment.end, tag: '靠後排' })
+      items.push({ start: fromMinutes(segEnd - durationMinutes), end: segment.end })
     }
     return items
   })
@@ -610,13 +610,12 @@ function BookableSlot({ slot, durationMinutes, selection, onChange }: { slot: Pu
         <div className="slot-date">
           {weekdayLabels[slot.weekday]}
           {slot.effectiveRegion && <span className="region-lock"><MapPin size={12} />{slot.effectiveRegion}限定</span>}
-          {slot.minDurationMinutes && <span className="region-lock">限{formatDurationHours(slot.minDurationMinutes)}以上</span>}
         </div>
         <h3>{slot.segments.map((gap) => `${gap.start} — ${gap.end}`).join('　')}</h3>
-        <p>{slot.note || '老師開放時段'} · 固定 {formatDurationHours(durationMinutes)}（已預留 15 分鐘通勤，需靠前或靠後對齊）</p>
+        {slot.note && <p>{slot.note}</p>}
       </div>
     </div>
-    {selection && <div className="slot-editor aligned-slot-options" role="radiogroup" aria-label="選擇對齊時段">
+    {selection && <div className="slot-editor aligned-slot-options" role="radiogroup" aria-label="選擇上課時間">
       {options.map((option) => {
         const active = selection.start === option.start && selection.end === option.end
         return <button
@@ -628,7 +627,6 @@ function BookableSlot({ slot, durationMinutes, selection, onChange }: { slot: Pu
           onClick={() => onChange({ slotId: slot.id, start: option.start, end: option.end })}
         >
           <b>{option.start} — {option.end}</b>
-          <small>{option.tag}</small>
         </button>
       })}
     </div>}
