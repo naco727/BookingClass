@@ -4,7 +4,9 @@ import { Check } from 'lucide-react'
 import { version } from '../package.json'
 
 const releaseNotes = [
-  '加強教師帳號的停用機制。帳號停用後，既有登入狀態也會失去教師資料的讀寫權限。',
+  '老師可在學生檔案設定每位學生的固定上課時長（可自行輸入幾點幾小時）。',
+  '週六、週日時段新增「只開放 1.5 小時以上」選項，篩選可預約的學生。',
+  '家長選課改為自動預留 15 分鐘通勤時間，並須依開放空檔靠前或靠後對齊排課（老師後台手動排課不受限制）。',
 ]
 
 export function ReleaseNotice({ userId }: { userId: string }) {
